@@ -48,9 +48,7 @@ public class DownloadInstance : IDisposable
     {
         var response = await _client.SendAsync(new HttpRequestMessage(HttpMethod.Head, _address));
         if (!response.IsSuccessStatusCode) return -1;
-        response.Headers.TryGetValues("Content-Length", out var lengths);
-        if (lengths == null) return -1;
-        return long.TryParse(lengths.First(), out var length) ? length : -1;
+        return response.Content.Headers.ContentLength ?? -1;
     }
 
     public void StartDownload()
