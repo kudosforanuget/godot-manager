@@ -2,7 +2,9 @@ using System;
 using System.Collections.Generic;
 using Godot;
 using Microsoft.EntityFrameworkCore.Metadata.Conventions;
+#if GODOT_LINUXBSD
 using NotificationIcon.NET;
+#endif
 
 namespace GodotManager.Library.UI;
 
@@ -49,7 +51,9 @@ public partial class TrayIcon : Node
         _statusIndicator.Visible = Visible;
 #endif
         IconChanged += HandleIconChanged;
+#if GODOT_LINUXBSD
         MenuChanged += HandleMenuChanged;
+#endif
         VisibleChanged += HandleVisibilityChanged;
         TooltipChanged += HandleTooltipChanged;
     }
@@ -141,7 +145,7 @@ public partial class TrayIcon : Node
             _notifyIcon.IconPath = tmpImg;
         }
 #else
-        _statusIndicator.Icon = icon;
+        _statusIndicator.Icon = Icon;
 #endif
     }
 
