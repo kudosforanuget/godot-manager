@@ -10,12 +10,12 @@ config_version=5
 
 [application]
 
-config/name="Godot Manager"
+config/name="Godot Manager (Store fork)"
 config/description="No Description"
 config/version="0.3.0"
 run/main_scene="uid://b2skhjob6d0vb"
 config/use_custom_user_dir=true
-config/custom_user_dir_name="GodotManager"
+config/custom_user_dir_name="GodotManagerStoreFork"
 config/features=PackedStringArray("4.6", "C#")
 boot_splash/show_image=false
 boot_splash/stretch_mode=0
