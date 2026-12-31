@@ -1,6 +1,697 @@
+#nullable enable
 using Godot;
 using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using GodotManager;
+using GodotManager.Library.Managers;
+using GodotManager.Library.Models;
+using GodotManager.Library.Network;
+using GodotManager.Library.Network.Store;
+using GodotManager.Library.Util;
+using Timer = Godot.Timer;
 
+/// <summary>
+/// The Asset Library section. Browses addons and templates from the official Godot
+/// store (https://store.godotengine.org/api/v1), installs them into projects and
+/// manages previously installed assets. Addons and templates share one StoreClient
+/// and differ only by the API "type" filter and the unpack destination.
+/// </summary>
 public partial class AssetLib : PanelContainer
 {
+    private const string CardScenePath = "res://Library/UI/Card.tscn";
+    private const int PrevPageId = 4;
+    private const int NextPageId = 5;
+
+    private static readonly (string Key, string Label, int Id)[] SortOptions =
+    [
+        ("relevance", "Relevance", 0),
+        ("updated_desc", "Newest", 1),
+        ("updated_asc", "Oldest", 2),
+        ("reviews_desc", "Top Rated", 3)
+    ];
+
+    private TabBar _tabBar = null!;
+    private LineEdit _search = null!;
+    private Button _options = null!;
+    private HFlowContainer _flow = null!;
+    private Label _status = null!;
+    private PanelContainer _searchBox = null!;
+    private PackedScene _cardScene = null!;
+
+    private PopupMenu _optionsMenu = null!;
+    private int _prevItemIndex = -1;
+    private int _nextItemIndex = -1;
+    private FileDialog _dirDialog = null!;
+    private ConfirmationDialog _confirmDialog = null!;
+    private Timer _searchTimer = null!;
+
+    private readonly List<ImageDownloader> _imageDownloads = [];
+    private CancellationTokenSource? _searchCts;
+    private int _searchGeneration;
+    private int _currentPage;
+    private long _totalCount;
+    private string _sortKey = "relevance";
+
+    /// <summary>
+    /// Engine version used for release compatibility checks. There is no project
+    /// registry yet, so the newest engine version known to the manager is used.
+    /// </summary>
+    private SemanticVersion? _engineVersion;
+
+    private Action<string>? _directoryPicked;
+    private InstalledStoreAsset? _pendingUninstall;
+
+    public override void _Ready()
+    {
+        _tabBar = GetNode<TabBar>("%TabBar");
+        _search = GetNode<LineEdit>("%Search");
+        _options = GetNode<Button>("%Options");
+        _flow = GetNode<HFlowContainer>("%HFlowContainer");
+        _status = GetNode<Label>("%Status");
+        _searchBox = GetNode<PanelContainer>("VBoxContainer/NavSearch/HBoxContainer/PanelContainer");
+        _cardScene = GD.Load<PackedScene>(CardScenePath);
+
+        BuildOptionsMenu();
+        BuildDirDialog();
+        BuildConfirmDialog();
+
+        _searchTimer = new Timer { OneShot = true, WaitTime = 0.4 };
+        AddChild(_searchTimer);
+        _searchTimer.Timeout += () => RunSearch(1);
+
+        _tabBar.TabChanged += OnTabChanged;
+        _search.TextChanged += _ => _searchTimer.Start();
+        _search.TextSubmitted += _ =>
+        {
+            _searchTimer.Stop();
+            RunSearch(1);
+        };
+        _options.Pressed += ShowOptionsMenu;
+
+        Callable.From(async void () =>
+        {
+            while (MainWindow.GetInstance() == null)
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            _engineVersion = GetLatestEngineVersion();
+            if (_tabBar.CurrentTab != 2)
+                RunSearch(1);
+        }).CallDeferred();
+    }
+
+    public override void _ExitTree()
+    {
+        _searchCts?.Cancel();
+        _searchCts?.Dispose();
+        _searchCts = null;
+    }
+
+    #region Search
+
+    private void OnTabChanged(long index)
+    {
+        _searchCts?.Cancel();
+        _searchTimer.Stop();
+        ClearFlow();
+
+        var manage = index == 2;
+        _searchBox.Visible = !manage;
+        _options.Visible = !manage;
+        if (manage)
+            ShowManageTab();
+        else
+            RunSearch(1);
+    }
+
+    private void RunSearch(int page)
+    {
+        _searchCts?.Cancel();
+        var cts = new CancellationTokenSource();
+        _searchCts = cts;
+        var ct = cts.Token;
+        var generation = ++_searchGeneration;
+        page = Math.Max(1, page);
+
+        SetStatus("Loading...");
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var type = _tabBar.CurrentTab == 1 ? StoreAssetType.Template : StoreAssetType.Addon;
+                var query = _search.Text.Trim();
+                var response = await StoreClient.Instance.SearchAsync(query, type, _sortKey, page, cancellationToken: ct);
+                if (ct.IsCancellationRequested || generation != _searchGeneration) return;
+                _currentPage = page;
+                _totalCount = response.Count;
+                Callable.From(() => RenderResults(response, page)).CallDeferred();
+            }
+            catch (OperationCanceledException)
+            {
+                // Superseded by a newer search.
+            }
+            catch (Exception ex)
+            {
+                if (ct.IsCancellationRequested || generation != _searchGeneration) return;
+                GD.PrintErr($"Store search failed: {ex}");
+                Callable.From(() => SetStatus($"Search failed: {ex.Message}")).CallDeferred();
+            }
+        });
+    }
+
+    private void RenderResults(StoreSearchResponse response, int page)
+    {
+        ClearFlow();
+        if (response.Hits.Count == 0)
+        {
+            SetStatus(page == 1 ? "No results found." : "No results on this page.");
+            return;
+        }
+
+        _status.Visible = false;
+        foreach (var hit in response.Hits)
+            AddAssetCard(hit.Asset, hit.Highlights);
+    }
+
+    private void SetStatus(string text)
+    {
+        _status.Text = text;
+        _status.Visible = !string.IsNullOrEmpty(text);
+    }
+
+    private int GetTotalPages() =>
+        _totalCount <= 0 ? 0 : (int)Math.Ceiling((double)_totalCount / StoreClient.ResultsPerPage);
+
+    #endregion
+
+    #region Options menu
+
+    private void BuildOptionsMenu()
+    {
+        _optionsMenu = new PopupMenu();
+        AddChild(_optionsMenu);
+        foreach (var option in SortOptions)
+            _optionsMenu.AddItem(option.Label, option.Id);
+        _optionsMenu.AddSeparator();
+        _optionsMenu.AddItem("Previous Page", PrevPageId);
+        _optionsMenu.AddItem("Next Page", NextPageId);
+        // Separators occupy an index slot, so the page items sit right after
+        // the sort options plus the separator.
+        _prevItemIndex = SortOptions.Length + 1;
+        _nextItemIndex = SortOptions.Length + 2;
+        _optionsMenu.IdPressed += HandleOptionSelected;
+    }
+
+    private void ShowOptionsMenu()
+    {
+        for (var i = 0; i < SortOptions.Length; i++)
+            _optionsMenu.SetItemChecked(i, SortOptions[i].Key == _sortKey);
+
+        var totalPages = GetTotalPages();
+        _optionsMenu.SetItemDisabled(_prevItemIndex, _currentPage <= 1);
+        _optionsMenu.SetItemDisabled(_nextItemIndex, totalPages == 0 || _currentPage >= totalPages);
+
+        var pos = _options.GetGlobalPosition();
+        _optionsMenu.Position = new Vector2I((int)pos.X, (int)(pos.Y + _options.Size.Y) + 2);
+        _optionsMenu.Popup();
+    }
+
+    private void HandleOptionSelected(long id)
+    {
+        var sort = SortOptions.FirstOrDefault(o => o.Id == id);
+        if (sort.Key != null)
+        {
+            if (_sortKey != sort.Key)
+            {
+                _sortKey = sort.Key;
+                RunSearch(1);
+            }
+            return;
+        }
+
+        switch (id)
+        {
+            case PrevPageId:
+                if (_currentPage > 1) RunSearch(_currentPage - 1);
+                break;
+            case NextPageId:
+                var totalPages = GetTotalPages();
+                if (totalPages > 0 && _currentPage < totalPages) RunSearch(_currentPage + 1);
+                else SetStatus("You are on the last page.");
+                break;
+        }
+    }
+
+    #endregion
+
+    #region Cards and thumbnails
+
+    private void ClearFlow()
+    {
+        foreach (var child in _flow.GetChildren())
+        {
+            if (child == _status) continue;
+            _flow.RemoveChild(child);
+            child.QueueFree();
+        }
+    }
+
+    private void AddAssetCard(StoreAsset asset, StoreSearchHighlights? highlights)
+    {
+        var card = _cardScene.Instantiate<PanelContainer>();
+        var cover = card.GetNode<TextureRect>("%CoverImage");
+        var header = card.GetNode<Label>("%Header");
+        var description = card.GetNode<Label>("%Description");
+
+        header.Text = asset.Name;
+        var text = !string.IsNullOrWhiteSpace(highlights?.Description) ? highlights.Description : asset.Description;
+        description.Text = string.IsNullOrWhiteSpace(text) ? "No description provided." : text;
+
+        LoadThumbnail(cover, asset);
+
+        card.MouseFilter = Control.MouseFilterEnum.Stop;
+        card.MouseDefaultCursorShape = Control.CursorShape.PointingHand;
+        card.GuiInput += ev =>
+        {
+            if (ev is InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.Left })
+                ShowAssetDetails(asset);
+        };
+        _flow.AddChild(card);
+    }
+
+    private void LoadThumbnail(TextureRect cover, StoreAsset asset)
+    {
+        if (string.IsNullOrWhiteSpace(asset.Thumbnail) ||
+            !Uri.TryCreate(asset.Thumbnail, UriKind.Absolute, out var uri) ||
+            !uri.Scheme.StartsWith("http"))
+            return; // Keep the placeholder art from Card.tscn.
+
+        var fileName = asset.Thumbnail.GetFile();
+        if (string.IsNullOrEmpty(fileName)) fileName = "thumbnail";
+        var target = GlobalSettings.StoreImageCachePath.PathJoin($"{asset.FileTag}--{fileName}");
+
+        if (File.Exists(target))
+        {
+            QueueTextureLoad(cover, target);
+            return;
+        }
+
+        var existing = _imageDownloads.FirstOrDefault(x => x.Tag == target);
+        if (existing != null)
+        {
+            AttachThumbnailCallback(existing, cover, target);
+            return;
+        }
+
+        var download = new ImageDownloader(uri, target, target) { Tag = target };
+        AttachThumbnailCallback(download, cover, target);
+        download.DownloadImage();
+        _imageDownloads.Add(download);
+    }
+
+    private void AttachThumbnailCallback(ImageDownloader download, TextureRect cover, string target)
+    {
+        // The event fires on a background thread; all node access is deferred.
+        download.DownloadCompleted += (_, path) => QueueTextureLoad(cover, path, download);
+    }
+
+    private void QueueTextureLoad(Control target, string path, ImageDownloader? source = null)
+    {
+        Callable.From(async void () =>
+        {
+            if (source != null) _imageDownloads.Remove(source);
+            if (!GodotObject.IsInstanceValid(target)) return;
+            var texture = await ImageUtils.LoadImage(path);
+            if (texture != null && GodotObject.IsInstanceValid(target) && target is TextureRect rect)
+                rect.Texture = texture;
+        }).CallDeferred();
+    }
+
+    #endregion
+
+    #region Details dialog
+
+    private async void ShowAssetDetails(StoreAsset asset)
+    {
+        if (MainWindow.GetInstance() == null) return;
+
+        SetStatus("Loading details...");
+        StoreAssetDetail detail;
+        List<StoreRelease> releases;
+        try
+        {
+            detail = await StoreClient.Instance.GetAssetAsync(asset.Publisher.Slug, asset.Slug);
+            releases = await StoreClient.Instance.GetReleasesAsync(asset.Publisher.Slug, asset.Slug);
+        }
+        catch (Exception ex)
+        {
+            GD.PrintErr($"Failed to load store asset details: {ex}");
+            RunOnUiThread(() => SetStatus($"Could not load details: {ex.Message}"));
+            return;
+        }
+
+        RunOnUiThread(() =>
+        {
+            SetStatus("");
+            BuildDetailsDialog(detail, releases);
+        });
+    }
+
+    private void BuildDetailsDialog(StoreAssetDetail detail, List<StoreRelease> releases)
+    {
+        var isTemplate = detail.AssetType == StoreAssetType.Template;
+        var win = new Window
+        {
+            Title = detail.Name,
+            Size = new Vector2I(720, 560),
+            MinSize = new Vector2I(520, 420)
+        };
+        AddChild(win);
+        win.CloseRequested += () => win.QueueFree();
+
+        var margin = new MarginContainer();
+        win.AddChild(margin);
+        margin.SetAnchorsPreset(Control.LayoutPreset.FullRect);
+        margin.AddThemeConstantOverride("margin_left", 20);
+        margin.AddThemeConstantOverride("margin_right", 20);
+        margin.AddThemeConstantOverride("margin_top", 16);
+        margin.AddThemeConstantOverride("margin_bottom", 16);
+
+        var vbox = new VBoxContainer();
+        margin.AddChild(vbox);
+        vbox.AddThemeConstantOverride("separation", 10);
+
+        var titleLabel = new Label { Text = detail.Name };
+        titleLabel.AddThemeFontSizeOverride("font_size", 22);
+        vbox.AddChild(titleLabel);
+
+        var publisherLabel = new Label
+        {
+            Text = $"by {detail.Publisher.Name}{(detail.Publisher.Verified ? "  (verified)" : "")}"
+        };
+        vbox.AddChild(publisherLabel);
+
+        var body = new RichTextLabel
+        {
+            BbcodeEnabled = true,
+            FitContent = false,
+            ScrollActive = true,
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            SizeFlagsVertical = Control.SizeFlags.ExpandFill
+        };
+        var bodyText = !string.IsNullOrWhiteSpace(detail.BodyBbcode) ? detail.BodyBbcode : detail.Description;
+        body.Text = string.IsNullOrWhiteSpace(bodyText) ? "No description provided." : bodyText;
+        vbox.AddChild(body);
+
+        vbox.AddChild(new HSeparator());
+
+        var releaseRow = new HBoxContainer();
+        releaseRow.AddThemeConstantOverride("separation", 8);
+        releaseRow.AddChild(new Label { Text = "Release:" });
+        var releaseOption = new OptionButton { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        releaseRow.AddChild(releaseOption);
+        vbox.AddChild(releaseRow);
+
+        var compatLabel = new Label { AutowrapMode = TextServer.AutowrapMode.Word };
+        vbox.AddChild(compatLabel);
+
+        var statusLabel = new Label { AutowrapMode = TextServer.AutowrapMode.Word };
+        vbox.AddChild(statusLabel);
+
+        var buttonRow = new HBoxContainer();
+        buttonRow.AddThemeConstantOverride("separation", 8);
+        var installButton = new Button { Text = isTemplate ? "Install Template" : "Install Addon" };
+        var storeButton = new Button { Text = "View on Store" };
+        buttonRow.AddChild(installButton);
+        buttonRow.AddChild(storeButton);
+        buttonRow.AddChild(new Control { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill });
+        vbox.AddChild(buttonRow);
+
+        for (var i = 0; i < releases.Count; i++)
+            releaseOption.AddItem(FormatReleaseLabel(releases[i]), i);
+
+        void UpdateCompatLabel()
+        {
+            if (releaseOption.Selected < 0 || releaseOption.Selected >= releases.Count) return;
+            compatLabel.Text = FormatCompatibilityInfo(releases[releaseOption.Selected], _engineVersion);
+        }
+        releaseOption.ItemSelected += _ => UpdateCompatLabel();
+
+        var best = StoreClient.SelectBestRelease(releases, _engineVersion);
+        if (best != null)
+            releaseOption.Selected = releases.IndexOf(best);
+        UpdateCompatLabel();
+
+        storeButton.Pressed += () =>
+        {
+            try
+            {
+                OS.ShellOpen(detail.StoreUrl);
+            }
+            catch (Exception ex)
+            {
+                GD.PrintErr($"Could not open the store page: {ex.Message}");
+            }
+        };
+
+        installButton.Pressed += () =>
+        {
+            if (releaseOption.Selected < 0 || releaseOption.Selected >= releases.Count)
+            {
+                statusLabel.Text = "No release selected.";
+                return;
+            }
+
+            var release = releases[releaseOption.Selected];
+            if (_engineVersion != null && !StoreClient.IsReleaseCompatible(release, _engineVersion))
+            {
+                statusLabel.Text = $"{release.Version} is not compatible with Godot {_engineVersion.Major}.{_engineVersion.Minor}. Please pick another release.";
+                return;
+            }
+
+            statusLabel.Text = "Choosing a destination folder...";
+            PickInstallDirectory(isTemplate, detail, release, statusLabel);
+        };
+
+        win.PopupCentered(new Vector2I(520, 420));
+    }
+
+    private static string FormatReleaseLabel(StoreRelease release)
+    {
+        var stability = release.Stable ? "stable" : "unstable";
+        var size = release.Size > 0 ? $" - {release.Size:F1} MB" : "";
+        return $"{release.Version} ({stability}){size}";
+    }
+
+    private static string FormatCompatibilityInfo(StoreRelease release, SemanticVersion? engine)
+    {
+        var min = string.IsNullOrWhiteSpace(release.MinGodotVersion) ? null : release.MinGodotVersion;
+        var max = string.IsNullOrWhiteSpace(release.MaxGodotVersion) ? null : release.MaxGodotVersion;
+        string range;
+        if (min == null && max == null) range = "Works with any Godot version";
+        else if (max == null) range = $"Works with Godot {min} and newer";
+        else if (min == null) range = $"Works with Godot up to {max}";
+        else range = $"Works with Godot {min} to {max}";
+
+        if (engine == null) return range;
+        var compatible = StoreClient.IsReleaseCompatible(release, engine);
+        return $"{range} - {(compatible ? "compatible" : "NOT compatible")} with Godot {engine.Major}.{engine.Minor}";
+    }
+
+    #endregion
+
+    #region Installation
+
+    private void BuildDirDialog()
+    {
+        _dirDialog = new FileDialog
+        {
+            Access = FileDialog.AccessEnum.Filesystem,
+            FileMode = FileDialog.FileModeEnum.OpenDir
+        };
+        AddChild(_dirDialog);
+        _dirDialog.DirSelected += path =>
+        {
+            var callback = _directoryPicked;
+            _directoryPicked = null;
+            callback?.Invoke(path);
+        };
+        _dirDialog.Canceled += () => _directoryPicked = null;
+    }
+
+    private void PickInstallDirectory(bool isTemplate, StoreAssetDetail detail, StoreRelease release, Label statusLabel)
+    {
+        _directoryPicked = path => StartInstall(detail, release, path, statusLabel);
+        _dirDialog.Title = isTemplate
+            ? "Choose an empty folder for the new project"
+            : "Choose the project folder to install into";
+        _dirDialog.PopupCentered(new Vector2I(760, 520));
+    }
+
+    private async void StartInstall(StoreAssetDetail detail, StoreRelease release, string projectPath, Label statusLabel)
+    {
+        var db = MainWindow.GetInstance()?.Context;
+        if (db == null)
+        {
+            RunOnUiThread(() => UpdateInstallStatus(statusLabel, "The database is not ready yet."));
+            return;
+        }
+
+        RunOnUiThread(() => UpdateInstallStatus(statusLabel, $"Downloading {release.Version}..."));
+        var installer = new AssetInstaller();
+        AssetInstaller.InstallResult result;
+        try
+        {
+            result = detail.AssetType == StoreAssetType.Template
+                ? await installer.InstallTemplateAsync(db, detail, release, projectPath)
+                : await installer.InstallAddonAsync(db, detail, release, projectPath);
+        }
+        catch (Exception ex)
+        {
+            GD.PrintErr($"Store installation failed: {ex}");
+            RunOnUiThread(() => UpdateInstallStatus(statusLabel, $"Installation failed: {ex.Message}"));
+            return;
+        }
+
+        RunOnUiThread(() =>
+        {
+            UpdateInstallStatus(statusLabel, result.Success
+                ? $"Installed {result.InstalledFiles.Count} files into {projectPath}."
+                : result.Message);
+            if (result.Success && _tabBar.CurrentTab == 2)
+            {
+                ClearFlow();
+                ShowManageTab();
+            }
+        });
+    }
+
+    private static void UpdateInstallStatus(Label label, string text)
+    {
+        if (GodotObject.IsInstanceValid(label)) label.Text = text;
+    }
+
+    #endregion
+
+    #region Manage tab
+
+    private void ShowManageTab()
+    {
+        var db = MainWindow.GetInstance()?.Context;
+        if (db == null)
+        {
+            SetStatus("The database is not ready yet.");
+            return;
+        }
+
+        var records = db.InstalledStoreAssets
+            .OrderByDescending(r => r.InstalledAt)
+            .ToList();
+        if (records.Count == 0)
+        {
+            SetStatus("No store assets installed yet.");
+            return;
+        }
+
+        _status.Visible = false;
+        foreach (var record in records)
+            AddManageRow(record);
+    }
+
+    private void AddManageRow(InstalledStoreAsset record)
+    {
+        var row = new HBoxContainer();
+        row.AddThemeConstantOverride("separation", 12);
+        row.CustomMinimumSize = new Vector2(0, 64);
+
+        var info = new VBoxContainer();
+        info.AddThemeConstantOverride("separation", 2);
+        info.SizeFlagsVertical = Control.SizeFlags.ExpandFill;
+
+        var name = StoreClient.TryGetCachedDisplayName(record.Publisher, record.Slug) ?? record.Key;
+        var kind = record.Type == 1 ? "Template" : "Addon";
+        info.AddChild(new Label { Text = $"{name}  ({kind} {record.ReleaseVersion})" });
+        info.AddChild(new Label { Text = $"Installed {record.InstalledAt.ToLocalTime():yyyy-MM-dd HH:mm}" });
+        info.AddChild(new Label { Text = Elide(record.ProjectPath, 60), TooltipText = record.ProjectPath });
+
+        var uninstall = new Button { Text = "Uninstall", SizeFlagsVertical = Control.SizeFlags.ShrinkCenter };
+        uninstall.Pressed += () => ConfirmUninstall(record, name);
+
+        row.AddChild(info);
+        row.AddChild(uninstall);
+        _flow.AddChild(row);
+    }
+
+    private void BuildConfirmDialog()
+    {
+        _confirmDialog = new ConfirmationDialog();
+        _confirmDialog.SetOkButtonText("Uninstall");
+        _confirmDialog.SetCancelButtonText("Cancel");
+        AddChild(_confirmDialog);
+        _confirmDialog.Confirmed += () =>
+        {
+            var record = _pendingUninstall;
+            _pendingUninstall = null;
+            if (record == null) return;
+            var db = MainWindow.GetInstance()?.Context;
+            if (db == null) return;
+            try
+            {
+                AssetInstaller.Uninstall(db, record);
+            }
+            catch (Exception ex)
+            {
+                GD.PrintErr($"Uninstall failed: {ex}");
+            }
+            ClearFlow();
+            ShowManageTab();
+        };
+        _confirmDialog.Canceled += () => _pendingUninstall = null;
+    }
+
+    private void ConfirmUninstall(InstalledStoreAsset record, string displayName)
+    {
+        _pendingUninstall = record;
+        _confirmDialog.DialogText =
+            $"Uninstall {displayName} ({record.ReleaseVersion})?\n\n" +
+            $"Only files installed by the store will be removed from:\n{record.ProjectPath}";
+        _confirmDialog.PopupCentered();
+    }
+
+    private static string Elide(string text, int maxLength) =>
+        string.IsNullOrEmpty(text) || text.Length <= maxLength ? text : text[..(maxLength - 1)] + "...";
+
+    #endregion
+
+    #region Helpers
+
+    private void RunOnUiThread(Action action)
+    {
+        if (!GodotObject.IsInstanceValid(this)) return;
+        Callable.From(() =>
+        {
+            if (GodotObject.IsInstanceValid(this)) action();
+        }).CallDeferred();
+    }
+
+    private static SemanticVersion? GetLatestEngineVersion()
+    {
+        var db = MainWindow.GetInstance()?.Context;
+        if (db == null) return null;
+        try
+        {
+            return db.EngineVersions
+                .OrderByDescending(e => e.Release.Version)
+                .FirstOrDefault()?.Release.Version;
+        }
+        catch (Exception ex)
+        {
+            GD.PrintErr($"Could not read engine versions: {ex.Message}");
+            return null;
+        }
+    }
+
+    #endregion
 }

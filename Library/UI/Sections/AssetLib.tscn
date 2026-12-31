@@ -3,7 +3,6 @@
 [ext_resource type="FontFile" uid="uid://cgo5ndl66xesp" path="res://Assets/Fonts/UbuntuSansNerdFont-Regular.ttf" id="1_l7ocg"]
 [ext_resource type="Script" uid="uid://cgrr7mg6step6" path="res://Library/UI/Sections/AssetLib.cs" id="1_yyol3"]
 [ext_resource type="Texture2D" uid="uid://cqqnisr4uts6p" path="res://Assets/Icons/magnify-glass.svg" id="2_yyol3"]
-[ext_resource type="PackedScene" uid="uid://dtqkwq8wguwsu" path="res://Library/UI/Card.tscn" id="3_mrkw1"]
 [ext_resource type="StyleBox" uid="uid://xx8lxagu4ysl" path="res://Assets/Resources/ScrollWindowSpacing.tres" id="4_mrkw1"]
 
 [sub_resource type="LabelSettings" id="LabelSettings_nekg8"]
@@ -77,6 +76,7 @@ theme_override_constants/margin_bottom = 0
 layout_mode = 2
 
 [node name="TabBar" type="TabBar" parent="VBoxContainer/NavSearch/HBoxContainer" unique_id=467061230]
+unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
 theme_type_variation = &"NavBar"
@@ -119,26 +119,15 @@ layout_mode = 2
 theme_override_styles/panel = ExtResource("4_mrkw1")
 
 [node name="HFlowContainer" type="HFlowContainer" parent="VBoxContainer/MainSection/ScrollContainer" unique_id=1688066771]
+unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
 size_flags_vertical = 3
 theme_override_constants/h_separation = 15
 theme_override_constants/v_separation = 15
 
-[node name="Card" parent="VBoxContainer/MainSection/ScrollContainer/HFlowContainer" unique_id=1594655543 instance=ExtResource("3_mrkw1")]
+[node name="Status" type="Label" parent="VBoxContainer/MainSection/ScrollContainer/HFlowContainer"]
+unique_name_in_owner = true
 layout_mode = 2
-
-[node name="Card2" parent="VBoxContainer/MainSection/ScrollContainer/HFlowContainer" unique_id=1357199745 instance=ExtResource("3_mrkw1")]
-layout_mode = 2
-
-[node name="Card3" parent="VBoxContainer/MainSection/ScrollContainer/HFlowContainer" unique_id=1320337973 instance=ExtResource("3_mrkw1")]
-layout_mode = 2
-
-[node name="Card4" parent="VBoxContainer/MainSection/ScrollContainer/HFlowContainer" unique_id=813684916 instance=ExtResource("3_mrkw1")]
-layout_mode = 2
-
-[node name="Card5" parent="VBoxContainer/MainSection/ScrollContainer/HFlowContainer" unique_id=1953070461 instance=ExtResource("3_mrkw1")]
-layout_mode = 2
-
-[node name="Card6" parent="VBoxContainer/MainSection/ScrollContainer/HFlowContainer" unique_id=1188747430 instance=ExtResource("3_mrkw1")]
-layout_mode = 2
+visible = false
+text = "..."

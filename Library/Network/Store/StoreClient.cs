@@ -113,7 +113,9 @@ public class StoreRelease
             }
             catch (Exception)
             {
-                return new SemanticVersion();
+                // The parameterless SemanticVersion leaves Version null, which would break
+                // sorting and comparisons; use an explicit 0.0.0.0 fallback instead.
+                return new SemanticVersion(0, 0, 0, 0);
             }
         }
     }
@@ -362,12 +364,34 @@ public class StoreClient
     }
 
     /// <summary>
+    /// Reads an asset's display name from the on-disk cache without any network access,
+    /// so the Manage tab can show friendly names offline. Returns null when the asset
+    /// was never fetched or the cache file is unreadable.
+    /// </summary>
+    public static string? TryGetCachedDisplayName(string publisher, string slug)
+    {
+        try
+        {
+            var path = Path.Join(CacheRoot, StableHash(GlobalSettings.StoreUrl.TrimEnd('/')), $"details/{publisher}--{slug}.json");
+            if (!File.Exists(path)) return null;
+            var detail = JsonSerializer.Deserialize<StoreAssetDetail>(File.ReadAllText(path), JsonOptions);
+            return string.IsNullOrWhiteSpace(detail?.Name) ? null : detail.Name;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
     /// Fetches a resource and stores the raw JSON in the cache directory.
     /// When the network request fails, a previously cached copy is returned instead.
     /// </summary>
     private async Task<string> FetchCachedAsync(string resource, string cacheFile, CancellationToken cancellationToken)
     {
-        var path = Path.Join(CacheRoot, cacheFile);
+        // The store URL is a setting, so cache files are namespaced by a hash of it;
+        // changing the setting therefore invalidates stale cached responses.
+        var path = Path.Join(CacheRoot, StableHash(GlobalSettings.StoreUrl.TrimEnd('/')), cacheFile);
         try
         {
             var url = new Uri(new Uri(GlobalSettings.StoreUrl.TrimEnd('/') + "/"), resource);

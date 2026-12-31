@@ -14,6 +14,7 @@ public static class GlobalSettings
     public static string CacheDir { get; set; } = "user://cache".GlobalizePath();
     public static string NewsImagePath => Path.Join(CacheDir, "images", "news");
     public static string NewsAvatarImagePath => Path.Join(CacheDir, "images", "avatar");
+    public static string StoreImageCachePath => Path.Join(CacheDir, "images", "store");
     public static string AssetLibraryPath => Path.Join(CacheDir, "assets");
     public static string TemplateLibraryPath => Path.Join(CacheDir, "templates");
 
