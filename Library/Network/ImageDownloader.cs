@@ -30,19 +30,41 @@ public class ImageDownloader : IDisposable
         _download.Failed += (sender, args) => DownloadFailed?.Invoke(this, EventArgs.Empty);
         _download.Completed += async (sender, data) =>
         {
-            var memStream = new MemoryStream(data);
-            if (_outputPath.GetExtension() == "")
+            string? tempPath = null;
+            try
             {
-                var format = await Image.DetectFormatAsync(memStream);
-                _outputPath += $".{format.FileExtensions.First()}";
-                memStream.Seek(0, SeekOrigin.Begin);
-            }
+                var memStream = new MemoryStream(data);
+                if (_outputPath.GetExtension() == "")
+                {
+                    var format = await Image.DetectFormatAsync(memStream);
+                    _outputPath += $".{format.FileExtensions.First()}";
+                    memStream.Seek(0, SeekOrigin.Begin);
+                }
 
-            var path = _outputPath.GetBaseDir();
-            if (!Directory.Exists(path)) Directory.CreateDirectory(path);
-            await File.WriteAllBytesAsync(_outputPath, memStream.ToArray());
-            Finished = true;
-            DownloadCompleted?.Invoke(this, _outputPath);
+                var path = _outputPath.GetBaseDir();
+                if (!Directory.Exists(path)) Directory.CreateDirectory(path);
+
+                // Write to a unique temporary file first and then move it into place, so
+                // concurrent downloads of the same image (e.g. the same author's avatar
+                // shown on several article cards) don't collide while writing the target.
+                tempPath = $"{_outputPath}.{Guid.NewGuid():N}.tmp";
+                await File.WriteAllBytesAsync(tempPath, memStream.ToArray());
+                File.Move(tempPath, _outputPath, overwrite: true);
+                tempPath = null;
+                Finished = true;
+                DownloadCompleted?.Invoke(this, _outputPath);
+            }
+            catch (Exception ex)
+            {
+                // The Completed handler is async void: an escaping exception would crash
+                // the whole application, so report the failure through the event instead.
+                if (tempPath != null)
+                {
+                    try { File.Delete(tempPath); } catch (Exception) { /* best-effort cleanup */ }
+                }
+                GD.PushError($"Failed to save downloaded image '{_outputPath}': {ex.Message}");
+                DownloadFailed?.Invoke(this, EventArgs.Empty);
+            }
         };
     }
 
