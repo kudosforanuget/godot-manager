@@ -17,7 +17,7 @@ public partial class InstallGodotEditor : PanelContainer
     private AppContext _appContext;
     private TabBar _tabBar;
     private EngineRelease? _selectedRelease;
-    private FeatureOption? _dotnetFeature;
+    private EngineFlavor _selectedFlavor = EngineFlavor.Standard;
     private FeatureOption? _templatesFeature;
     private FeatureOption? _selfContained;
 
@@ -126,7 +126,7 @@ public partial class InstallGodotEditor : PanelContainer
         // Get our Tag and Options
         var tag = tagBuilder.ToString();
         var path = GlobalSettings.EngineCache.PathJoin(tag);
-        var csharp = _dotnetFeature?.Install.ButtonPressed ?? false;
+        var csharp = _selectedFlavor != EngineFlavor.Standard;
         var templates = _templatesFeature?.Install.ButtonPressed ?? false;
         var sc = _selfContained?.Install.ButtonPressed ?? false;
         
@@ -162,7 +162,7 @@ public partial class InstallGodotEditor : PanelContainer
 
     private void OnInstallTagCompleted(string tag)
     {
-        var csharp = _dotnetFeature?.Install.ButtonPressed ?? false;
+        var csharp = _selectedFlavor != EngineFlavor.Standard;
         var standard = GlobalSettings.EnginePath.PathJoin(tag);
         var dotnet = GlobalSettings.EnginePath.PathJoin(tag + "-mono");
 #if GODOT_LINUXBSD || GODOT_WINDOWS
@@ -230,11 +230,7 @@ public partial class InstallGodotEditor : PanelContainer
         InstallOptions.Visible = false;
         SelectVersion.Visible = true;
         _selectedRelease = null;
-        if (_dotnetFeature != null)
-        {
-            _dotnetFeature.QueueFree();
-            _dotnetFeature = null;
-        }
+        _selectedFlavor = EngineFlavor.Standard;
 
         if (_templatesFeature != null)
         {
@@ -254,25 +250,13 @@ public partial class InstallGodotEditor : PanelContainer
         if (item.Release == null) return;
         
         _selectedRelease = item.Release;
+        // The row's Standard/.NET/Both selector decides which editors get downloaded.
+        _selectedFlavor = item.Flavor;
         SelectVersion.Visible = false;
         InstallOptions.Visible = true;
         
         InstallTitle.Text = $"Godot {_selectedRelease.Version}";
-        RequiredSize.Text = _selectedRelease.StandardSize.FormatSize();
         
-        if (_selectedRelease.DotnetUrl != "")
-        {
-            var csharp = _selectedRelease.IsGodot3() ? "Mono Support" : "Dotnet Support"; 
-            _dotnetFeature = FeatureOption.Instantiate($"{csharp} Support", _selectedRelease.DotnetSize);
-            _dotnetFeature.Install.Pressed += UpdateBytes;
-            _dotnetFeature.HintTooltip = $"""
-                                           Provides {csharp} C# Support for the Godot Engine.
-                                           (Currently, this is a Separate Editor built specifically for
-                                           Godot and Separate Templates).
-                                           """;
-            AvailableFeatures.AddChild(_dotnetFeature);
-        }
-
         if (_selectedRelease.TemplateUrl != "")
         {
             _templatesFeature = FeatureOption.Instantiate("Template Support", _selectedRelease.TemplateSize);
@@ -291,51 +275,24 @@ public partial class InstallGodotEditor : PanelContainer
                                      When this is not enabled, Godot will store to the normal global configuration location.
                                      """;
         AvailableFeatures.AddChild(_selfContained);
+        UpdateBytes();
     }
 
     private void UpdateBytes()
     {
         if (_selectedRelease == null) return;
         var initBytes = (decimal)_selectedRelease.StandardSize;
-        if (_dotnetFeature != null)
-        {
-            if (_dotnetFeature.Install.IsPressed())
-                initBytes += _selectedRelease.DotnetSize;
-            
-            if (_templatesFeature != null)
-            {
-                var csharp = _selectedRelease.IsGodot3() ? "Mono" : "Dotnet";
-                decimal templateSize = _selectedRelease.TemplateSize;
-                decimal dotnetTemplateSize = _selectedRelease.DotnetTemplateSize;
-                if (_dotnetFeature.Install.IsPressed())
-                {
-                    _templatesFeature.FeatureText = $"Template Support (w/{csharp} Support)";
-                    _templatesFeature.FeatureSize = templateSize + dotnetTemplateSize;
-                    _templatesFeature.HintTooltip = $"""
-                                                    Provides the standard template support with {csharp}
-                                                    support templates, for exporting Godot Projects to 
-                                                    their final executable format for distribution.
-                                                    """;
-                }
-                else
-                {
-                    _templatesFeature.FeatureText = "Template Support";
-                    _templatesFeature.FeatureSize = templateSize;
-                    _templatesFeature.HintTooltip = """
-                                                    Provides the standard template support, for exporting Godot Projects
-                                                     to their final executable format for distribution.
-                                                    """;
-                }
-            }
-        }
+        // The row's flavor selector already decided on the .NET editor download.
+        if (_selectedFlavor != EngineFlavor.Standard)
+            initBytes += _selectedRelease.DotnetSize;
 
         if (_templatesFeature != null && _templatesFeature.Install.IsPressed())
         {
             initBytes += _selectedRelease.TemplateSize;
-            if (_dotnetFeature != null && _dotnetFeature.Install.IsPressed())
+            if (_selectedFlavor != EngineFlavor.Standard)
                 initBytes += _selectedRelease.DotnetTemplateSize;
         }
-        
+
         RequiredSize.Text = initBytes.FormatSize();
     }
 }

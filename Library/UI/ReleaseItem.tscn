@@ -54,12 +54,30 @@ unique_name_in_owner = true
 layout_mode = 2
 text = "Godot 4.5.1"
 
+[node name="Meta" type="Label" parent="PanelContainer/MarginContainer/HBoxContainer/VBoxContainer" unique_id=734219856]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+label_settings = SubResource("LabelSettings_dhrvg")
+
 [node name="Recommended" type="Label" parent="PanelContainer/MarginContainer/HBoxContainer/VBoxContainer" unique_id=872235134]
 unique_name_in_owner = true
 visible = false
 layout_mode = 2
 text = "Recommended Version"
 label_settings = SubResource("LabelSettings_dhrvg")
+
+[node name="FlavorButton" type="OptionButton" parent="PanelContainer/MarginContainer/HBoxContainer" unique_id=285740193]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_vertical = 4
+item_count = 3
+popup/item_0/id = 0
+popup/item_0/text = "Standard"
+popup/item_1/id = 1
+popup/item_1/text = ".NET"
+popup/item_2/id = 2
+popup/item_2/text = "Both"
 
 [node name="Install" type="Button" parent="PanelContainer/MarginContainer/HBoxContainer" unique_id=1426140734]
 unique_name_in_owner = true
