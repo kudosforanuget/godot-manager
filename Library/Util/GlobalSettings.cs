@@ -10,6 +10,7 @@ public static class GlobalSettings
     public static string ProxyHost { get; set; } = "";
     public static int ProxyPort { get; set; } = 0;
     public static bool UseProxy { get; set; } = false;
+    public static string StoreUrl { get; set; } = "https://store.godotengine.org/api/v1/";
     public static string CacheDir { get; set; } = "user://cache".GlobalizePath();
     public static string NewsImagePath => Path.Join(CacheDir, "images", "news");
     public static string NewsAvatarImagePath => Path.Join(CacheDir, "images", "avatar");
@@ -47,6 +48,8 @@ public static class GlobalSettings
         ProxyHost = dict["ProxyHost"].AsString();
         ProxyPort = dict["ProxyPort"].AsInt32();
         UseProxy = dict["UseProxy"].AsBool();
+        if (dict.ContainsKey("StoreUrl"))
+            StoreUrl = dict["StoreUrl"].AsString();
         CacheDir = dict["CacheDir"].AsString();
         EnginePath = dict["EnginePath"].AsString();
         IsFirstRun = dict["IsFirstRun"].AsBool();
@@ -59,6 +62,7 @@ public static class GlobalSettings
         dict["ProxyHost"] = ProxyHost;
         dict["ProxyPort"] = ProxyPort;
         dict["UseProxy"] = UseProxy;
+        dict["StoreUrl"] = StoreUrl;
         dict["CacheDir"] = CacheDir;
         dict["EnginePath"] = EnginePath;
         dict["GodotManagerVersion"] = GodotManagerVersion.ToString();
