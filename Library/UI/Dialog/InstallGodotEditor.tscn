@@ -56,6 +56,11 @@ layout_mode = 2
 text = "Install Godot Editor"
 label_settings = SubResource("LabelSettings_onhml")
 
+[node name="FilterButton" type="MenuButton" parent="SelectVersion/Header/HBoxContainer" unique_id=847291563]
+unique_name_in_owner = true
+layout_mode = 2
+text = "Filters"
+
 [node name="CloseButton" type="Button" parent="SelectVersion/Header/HBoxContainer" unique_id=1645899814]
 unique_name_in_owner = true
 layout_mode = 2

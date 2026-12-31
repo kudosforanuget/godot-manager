@@ -20,6 +20,10 @@ public partial class InstallGodotEditor : PanelContainer
     private EngineFlavor _selectedFlavor = EngineFlavor.Standard;
     private FeatureOption? _templatesFeature;
     private FeatureOption? _selfContained;
+    // Filter menu state: the C#/Mono toggle is independent, the release
+    // type items behave like radio buttons ("All Release Types" clears them).
+    private bool _monoOnlyFilter;
+    private string? _releaseTypeFilter;
 
     [Signal]
     public delegate void NewInstallCompletedEventHandler();
@@ -44,6 +48,53 @@ public partial class InstallGodotEditor : PanelContainer
 
         _tabBar = GetNode<TabBar>("%TabBar");
         _tabBar.TabChanged += _ => RebuildReleaseList();
+        SetupFilterMenu();
+        RebuildReleaseList();
+    }
+
+    /// <summary>
+    /// Builds the filter popup: an independent "Only C# / Mono builds" toggle
+    /// plus single-select release type items (mirrors the old manager's
+    /// TagSelection menu semantics).
+    /// </summary>
+    private void SetupFilterMenu()
+    {
+        var popup = FilterButton.GetPopup();
+        popup.HideOnCheckableItemSelection = false;
+        popup.AddCheckItem("Only C# / Mono builds", 0);
+        popup.AddItem("Release Type", 1);
+        popup.SetItemDisabled(1, true);
+        popup.AddRadioCheckItem("All Release Types", 2);
+        popup.AddRadioCheckItem("Stable", 3);
+        popup.AddRadioCheckItem("Alpha", 4);
+        popup.AddRadioCheckItem("Beta", 5);
+        popup.AddRadioCheckItem("Release Candidate", 6);
+        popup.AddRadioCheckItem("Dev", 7);
+        popup.SetItemChecked(2, true);
+        popup.IdPressed += HandleFilterIdPressed;
+    }
+
+    private void HandleFilterIdPressed(long id)
+    {
+        var popup = FilterButton.GetPopup();
+        if (id == 0)
+        {
+            _monoOnlyFilter = !_monoOnlyFilter;
+            popup.SetItemChecked(0, _monoOnlyFilter);
+        }
+        else if (id >= 2)
+        {
+            // Radio group: exactly one item stays checked.
+            for (var i = 2; i < popup.ItemCount; i++)
+                popup.SetItemChecked(i, i == id);
+
+            _releaseTypeFilter = id switch
+            {
+                2 => null, // "All Release Types"
+                _ => popup.GetItemText((int)id) == "Release Candidate" ? "RC" : popup.GetItemText((int)id),
+            };
+        }
+
         RebuildReleaseList();
     }
 
@@ -88,6 +139,7 @@ public partial class InstallGodotEditor : PanelContainer
     /// Official Releases – the latest stable release of every version line,
     /// Pre-releases – all dev/alpha/beta/rc builds,
     /// Archives – older stable releases (superseded patches and legacy lines).
+    /// The filter menu (C#/Mono only, release type) is applied on top.
     /// </summary>
     private List<EngineRelease> GetVisibleReleases()
     {
@@ -105,12 +157,20 @@ public partial class InstallGodotEditor : PanelContainer
             .Select(line => line.OrderByDescending(x => x.Version).First())
             .ToHashSet();
 
-        return _tabBar.CurrentTab switch
+        var tabReleases = _tabBar.CurrentTab switch
         {
             1 => releases.Where(x => x.IsPrerelease).OrderByDescending(x => x.Version).ToList(),
             2 => stables.Where(x => !latestPerLine.Contains(x)).OrderByDescending(x => x.Version).ToList(),
             _ => latestPerLine.OrderByDescending(x => x.Version).ToList(),
         };
+
+        // Apply the filter menu on top of the active tab.
+        if (_monoOnlyFilter)
+            tabReleases = tabReleases.Where(x => x.DotnetUrl != "").ToList();
+        if (_releaseTypeFilter != null)
+            tabReleases = tabReleases.Where(x => x.ReleaseType == _releaseTypeFilter).ToList();
+
+        return tabReleases;
     }
 
     private void HandleInstallQueue()
