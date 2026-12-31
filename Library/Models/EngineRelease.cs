@@ -38,6 +38,7 @@ public class EngineRelease
     public int Id { get; set; }
     public long ReleaseId { get; set; }
     public string Repo { get; set; }
+    public bool IsPrerelease { get; set; }
     [NotMapped]
     public Release Release { get; set; }
     public SemanticVersion Version { get; set; }
@@ -47,6 +48,27 @@ public class EngineRelease
     #endregion
 
     #region Helper Fields
+
+    /// <summary>
+    /// The release channel derived from the tag's special version suffix
+    /// (e.g. "4.9-dev1" → Dev, "4.8-rc2" → RC, "4.8-stable" → Stable).
+    /// </summary>
+    [NotMapped]
+    public string ReleaseType
+    {
+        get
+        {
+            var special = Version.SpecialVersion.ToLowerInvariant();
+            if (special.Contains("dev")) return "Dev";
+            if (special.Contains("alpha")) return "Alpha";
+            if (special.Contains("beta")) return "Beta";
+            if (special.Contains("rc")) return "RC";
+            return "Stable";
+        }
+    }
+
+    [NotMapped]
+    public bool HasDotnet => DotnetUrls.Count > 0;
 
     [NotMapped]
     public string StandardUrl => Platform.Get() == PlatformType.Unsupported ? "" :
@@ -113,10 +135,17 @@ public class EngineRelease
 
     public void GatherUrls()
     {
+        // Debug symbol archives can be listed before the actual editor archives
+        // (godot-builds releases include them), so they must never be picked as
+        // the download source for a platform slot.
+        static bool IsDistributable(Octokit.ReleaseAsset asset) =>
+            !asset.Name.Contains("debugsymbols", System.StringComparison.OrdinalIgnoreCase) &&
+            !asset.Name.Contains(".dsym", System.StringComparison.OrdinalIgnoreCase);
+
         for (var i = 0; i < StandardMatch.Length; i++)
         {
             var t = from asset in Release.Assets
-                where asset.Name.Contains(StandardMatch[i]) && !asset.Name.Contains(ExcludeMatch[i])
+                where IsDistributable(asset) && asset.Name.Contains(StandardMatch[i]) && !asset.Name.Contains(ExcludeMatch[i])
                 select asset;
 
             var ghAsset = t.FirstOrDefault();
@@ -126,7 +155,7 @@ public class EngineRelease
             }
 
             t = from asset in Release.Assets
-                where asset.Name.Contains(DotnetMatch[i])
+                where IsDistributable(asset) && asset.Name.Contains(DotnetMatch[i])
                 select asset;
             
             ghAsset = t.FirstOrDefault();
@@ -153,6 +182,7 @@ public class EngineRelease
         er.Repo = repo;
         er.ReleaseId = release.Id;
         er.Release = release;
+        er.IsPrerelease = release.Prerelease;
         er.Version = SemanticVersion.Parse(release.TagName);
         er.GatherUrls();
         return er;

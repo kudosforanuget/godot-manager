@@ -1,4 +1,5 @@
 #nullable enable
+using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -14,6 +15,7 @@ namespace GodotManager.Library.UI.Dialog;
 public partial class InstallGodotEditor : PanelContainer
 {
     private AppContext _appContext;
+    private TabBar _tabBar;
     private EngineRelease? _selectedRelease;
     private FeatureOption? _dotnetFeature;
     private FeatureOption? _templatesFeature;
@@ -40,13 +42,24 @@ public partial class InstallGodotEditor : PanelContainer
         BackButton.Pressed += ResetStepOne;
         InstallButton.Pressed += HandleInstallQueue;
 
-        var lastVersion = SemanticVersion.Parse("0.0.0");
+        _tabBar = GetNode<TabBar>("%TabBar");
+        _tabBar.TabChanged += _ => RebuildReleaseList();
+        RebuildReleaseList();
+    }
+
+    /// <summary>
+    /// Rebuilds the release list for the active tab, grouped into
+    /// "Godot X.Y" foldable headers (the newest group starts unfolded).
+    /// </summary>
+    private void RebuildReleaseList()
+    {
+        ReleaseList.QueueFreeAllChildren();
         VBoxContainer latestContainer = new VBoxContainer();
         var discard = latestContainer;
         
-        ReleaseList.QueueFreeAllChildren();
+        var lastVersion = SemanticVersion.Parse("0.0.0");
         
-        foreach (var release in _appContext.EngineReleases.Where(x => x.Repo == "godot").OrderByDescending(x => x.Version))
+        foreach (var release in GetVisibleReleases())
         {
             if (lastVersion.Version.Major != release.Version.Major ||
                 lastVersion.Version.Minor != release.Version.Minor)
@@ -68,6 +81,36 @@ public partial class InstallGodotEditor : PanelContainer
             item.InstallEngine += HandleInstall;
         }
         discard.QueueFree();
+    }
+
+    /// <summary>
+    /// The releases shown on the active tab:
+    /// Official Releases – the latest stable release of every version line,
+    /// Pre-releases – all dev/alpha/beta/rc builds,
+    /// Archives – older stable releases (superseded patches and legacy lines).
+    /// </summary>
+    private List<EngineRelease> GetVisibleReleases()
+    {
+        // The same release can exist in both the godot and godot-builds
+        // repositories; show it once, preferring the canonical godot entry.
+        var releases = _appContext.EngineReleases
+            .ToList()
+            .GroupBy(x => x.Version.ToNormalizedString())
+            .Select(group => group.OrderByDescending(x => x.Repo == "godot").First())
+            .ToList();
+
+        var stables = releases.Where(x => !x.IsPrerelease).ToList();
+        var latestPerLine = stables
+            .GroupBy(x => (x.Version.Major, x.Version.Minor))
+            .Select(line => line.OrderByDescending(x => x.Version).First())
+            .ToHashSet();
+
+        return _tabBar.CurrentTab switch
+        {
+            1 => releases.Where(x => x.IsPrerelease).OrderByDescending(x => x.Version).ToList(),
+            2 => stables.Where(x => !latestPerLine.Contains(x)).OrderByDescending(x => x.Version).ToList(),
+            _ => latestPerLine.OrderByDescending(x => x.Version).ToList(),
+        };
     }
 
     private void HandleInstallQueue()

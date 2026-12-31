@@ -69,6 +69,7 @@ layout_mode = 2
 theme_override_constants/margin_left = 15
 
 [node name="TabBar" type="TabBar" parent="SelectVersion/MarginContainer2" unique_id=325585958]
+unique_name_in_owner = true
 layout_mode = 2
 theme_type_variation = &"NavBar"
 theme_override_font_sizes/font_size = 18

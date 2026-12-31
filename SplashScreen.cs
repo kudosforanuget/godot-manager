@@ -1,4 +1,4 @@
-using System.Linq;
+using System;
 using Godot;
 using GodotManager.Library.Managers;
 using GodotManager.Library.Util;
@@ -37,10 +37,14 @@ public partial class SplashScreen : Control
 
         Callable.From(async void () =>
         {
-            if (!mainWin.Context.EngineReleases.Any())
+            try
             {
                 await GithubManager.FetchReleases("godotengine", "godot");
                 await GithubManager.FetchReleases("godotengine", "godot-builds");
+            }
+            catch (Exception e)
+            {
+                GD.PrintErr($"Could not refresh the Godot release list: {e.Message}");
             }
         }).CallDeferred();
 

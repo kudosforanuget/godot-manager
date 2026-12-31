@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Data;
 using System.Linq;
 using System.Text.Json;
 using Godot;
@@ -29,13 +30,72 @@ public class AppContext : DbContext
         var context = new AppContext(path);
         context.Database.EnsureCreated();
         context.Database.ExecuteSqlRaw("PRAGMA journal_mode='DELETE';");
+        Migrate(context);
         return context;
     }
 
+    /// <summary>
+    /// In-place schema migrations for databases created by older versions of
+    /// the app. <see cref="Microsoft.EntityFrameworkCore.Database.EnsureCreated"/>
+    /// only generates the schema for fresh databases, so columns added later
+    /// have to be applied manually here (deleting the database would wipe the
+    /// user's installed-version and project records).
+    /// </summary>
+    private static void Migrate(AppContext context)
+    {
+        var connection = context.Database.GetDbConnection();
+        var wasOpen = connection.State == ConnectionState.Open;
+        if (!wasOpen) connection.Open();
+        try
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = "PRAGMA table_info('EngineReleases');";
+            using var reader = command.ExecuteReader();
+            var hasPrereleaseColumn = false;
+            while (reader.Read())
+            {
+                if (reader.GetString(1) == "IsPrerelease")
+                {
+                    hasPrereleaseColumn = true;
+                    break;
+                }
+            }
+
+            if (!hasPrereleaseColumn)
+            {
+                context.Database.ExecuteSqlRaw(
+                    "ALTER TABLE \"EngineReleases\" ADD COLUMN \"IsPrerelease\" INTEGER NOT NULL DEFAULT 0;");
+                // Backfill from the stored version tags (e.g. "4.9.0-dev1", "4.8.0-rc3").
+                context.Database.ExecuteSqlRaw(
+                    "UPDATE \"EngineReleases\" SET \"IsPrerelease\" = 1 " +
+                    "WHERE \"Version\" LIKE '%-dev%' OR \"Version\" LIKE '%-alpha%' " +
+                    "OR \"Version\" LIKE '%-beta%' OR \"Version\" LIKE '%-rc%';");
+                GD.Print("Migrated EngineReleases: added IsPrerelease column.");
+            }
+        }
+        finally
+        {
+            if (!wasOpen) connection.Close();
+        }
+    }
+
+    private readonly Dictionary<string, EngineRelease> _latestStableByRepo = new();
+
     public bool IsLatestVersion(EngineRelease release)
     {
-        var latest = EngineReleases.OrderByDescending(x => x.Version).FirstOrDefault(x => x.Repo == release.Repo);
-        if (latest == null) return false;
+        if (!_latestStableByRepo.TryGetValue(release.Repo, out var latest))
+        {
+            // Sort in memory: the Version column is stored as a string, which
+            // would order "4.10.0" before "4.9.0" in SQL.
+            latest = EngineReleases
+                .Where(x => x.Repo == release.Repo && !x.IsPrerelease)
+                .ToList()
+                .OrderByDescending(x => x.Version)
+                .FirstOrDefault();
+            if (latest == null) return false;
+            _latestStableByRepo[release.Repo] = latest;
+        }
+
         return release.Version >= latest.Version;
     }
 
