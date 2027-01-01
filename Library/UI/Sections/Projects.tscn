@@ -5,6 +5,7 @@
 [ext_resource type="FontFile" uid="uid://cgo5ndl66xesp" path="res://Assets/Fonts/UbuntuSansNerdFont-Regular.ttf" id="2_j28jf"]
 [ext_resource type="Texture2D" uid="uid://xmd2niuunbai" path="res://Assets/Icons/cloud.svg" id="3_j28jf"]
 [ext_resource type="Texture2D" uid="uid://cqqnisr4uts6p" path="res://Assets/Icons/magnify-glass.svg" id="4_gh275"]
+[ext_resource type="FontFile" uid="uid://d340u3rh2vgve" path="res://Assets/Fonts/UbuntuSansNerdFont-Bold.ttf" id="5_gaenh"]
 [ext_resource type="PackedScene" uid="uid://qwy2g6b4jwj" path="res://Library/UI/ListView.tscn" id="6_j28jf"]
 
 [sub_resource type="LabelSettings" id="LabelSettings_mgnd2"]
@@ -21,6 +22,13 @@ border_width_left = 1
 border_width_top = 1
 border_width_right = 1
 border_width_bottom = 1
+corner_radius_top_left = 4
+corner_radius_top_right = 4
+corner_radius_bottom_right = 4
+corner_radius_bottom_left = 4
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_733100002"]
+bg_color = Color(0.14117648, 0.14117648, 0.14117648, 1)
 corner_radius_top_left = 4
 corner_radius_top_right = 4
 corner_radius_bottom_right = 4
@@ -118,6 +126,73 @@ flat = true
 layout_mode = 2
 size_flags_vertical = 3
 
-[node name="ProjectList" parent="VBoxContainer/MainSection" unique_id=955202138 instance=ExtResource("6_j28jf")]
+[node name="Split" type="HSplitContainer" parent="VBoxContainer/MainSection" unique_id=733100001]
+layout_mode = 2
+
+[node name="ProjectList" parent="VBoxContainer/MainSection/Split" unique_id=955202138 instance=ExtResource("6_j28jf")]
 unique_name_in_owner = true
 layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="ProjectDetails" type="PanelContainer" parent="VBoxContainer/MainSection/Split" unique_id=733100002]
+unique_name_in_owner = true
+visible = false
+custom_minimum_size = Vector2(340, 0)
+theme_override_styles/panel = SubResource("StyleBoxFlat_733100002")
+
+[node name="Margin" type="MarginContainer" parent="VBoxContainer/MainSection/Split/ProjectDetails" unique_id=733100003]
+layout_mode = 2
+theme_override_constants/margin_left = 16
+theme_override_constants/margin_top = 14
+theme_override_constants/margin_right = 16
+theme_override_constants/margin_bottom = 14
+
+[node name="VBoxContainer" type="VBoxContainer" parent="VBoxContainer/MainSection/Split/ProjectDetails/Margin" unique_id=733100004]
+layout_mode = 2
+theme_override_constants/separation = 6
+
+[node name="ProjectName" type="Label" parent="VBoxContainer/MainSection/Split/ProjectDetails/Margin/VBoxContainer" unique_id=733100005]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_font_sizes/font_size = 20
+text = "Project"
+
+[node name="ProjectPath" type="Label" parent="VBoxContainer/MainSection/Split/ProjectDetails/Margin/VBoxContainer" unique_id=733100006]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_colors/font_color = Color(0.62, 0.62, 0.62, 1)
+clip_text = true
+text = "path"
+
+[node name="EngineLabel" type="Label" parent="VBoxContainer/MainSection/Split/ProjectDetails/Margin/VBoxContainer" unique_id=733100007]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_colors/font_color = Color(0.62, 0.62, 0.62, 1)
+text = ""
+
+[node name="Separator" type="HSeparator" parent="VBoxContainer/MainSection/Split/ProjectDetails/Margin/VBoxContainer" unique_id=733100008]
+layout_mode = 2
+
+[node name="PluginHeader" type="Label" parent="VBoxContainer/MainSection/Split/ProjectDetails/Margin/VBoxContainer" unique_id=733100009]
+layout_mode = 2
+theme_override_fonts/font = ExtResource("5_gaenh")
+theme_override_font_sizes/font_size = 14
+text = "Installed Plugins"
+
+[node name="PluginList" type="VBoxContainer" parent="VBoxContainer/MainSection/Split/ProjectDetails/Margin/VBoxContainer" unique_id=733100010]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_vertical = 3
+theme_override_constants/separation = 8
+
+[node name="NoPlugins" type="Label" parent="VBoxContainer/MainSection/Split/ProjectDetails/Margin/VBoxContainer/PluginList" unique_id=733100011]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_colors/font_color = Color(0.62, 0.62, 0.62, 1)
+text = "No plugins installed for this project yet."
+
+[node name="OpenGodot" type="Button" parent="VBoxContainer/MainSection/Split/ProjectDetails/Margin/VBoxContainer" unique_id=733100012]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"PrimaryButton"
+text = "Open in Godot"
