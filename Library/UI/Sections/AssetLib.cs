@@ -26,6 +26,8 @@ public partial class AssetLib : PanelContainer
     private const string CardScenePath = "res://Library/UI/Card.tscn";
     private const int PrevPageId = 4;
     private const int NextPageId = 5;
+    private const int ImportZipId = 6;
+    private const int ImportFolderId = 7;
 
     private static readonly (string Key, string Label, int Id)[] SortOptions =
     [
@@ -49,6 +51,10 @@ public partial class AssetLib : PanelContainer
     private FileDialog _dirDialog = null!;
     private ConfirmationDialog _confirmDialog = null!;
     private Timer _searchTimer = null!;
+    private Button _import = null!;
+    private PopupMenu _importMenu = null!;
+    private FileDialog _importZipDialog = null!;
+    private ConfirmationDialog _libraryRemoveDialog = null!;
 
     private readonly List<ImageDownloader> _imageDownloads = [];
     private CancellationTokenSource? _searchCts;
@@ -65,12 +71,14 @@ public partial class AssetLib : PanelContainer
 
     private Action<string>? _directoryPicked;
     private InstalledStoreAsset? _pendingUninstall;
+    private LibraryAsset? _pendingLibraryRemove;
 
     public override void _Ready()
     {
         _tabBar = GetNode<TabBar>("%TabBar");
         _search = GetNode<LineEdit>("%Search");
         _options = GetNode<Button>("%Options");
+        _import = GetNode<Button>("%Import");
         _flow = GetNode<HFlowContainer>("%HFlowContainer");
         _status = GetNode<Label>("%Status");
         _searchBox = GetNode<PanelContainer>("VBoxContainer/NavSearch/HBoxContainer/PanelContainer");
@@ -79,26 +87,29 @@ public partial class AssetLib : PanelContainer
         BuildOptionsMenu();
         BuildDirDialog();
         BuildConfirmDialog();
+        BuildImportControls();
 
         _searchTimer = new Timer { OneShot = true, WaitTime = 0.4 };
         AddChild(_searchTimer);
         _searchTimer.Timeout += () => RunSearch(1);
 
         _tabBar.TabChanged += OnTabChanged;
-        _search.TextChanged += _ => _searchTimer.Start();
+        _search.TextChanged += _ => OnSearchChanged();
         _search.TextSubmitted += _ =>
         {
             _searchTimer.Stop();
-            RunSearch(1);
+            if (_tabBar.CurrentTab == 2) ShowLibraryTab(_search.Text.Trim());
+            else RunSearch(1);
         };
         _options.Pressed += ShowOptionsMenu;
+        _import.Pressed += ShowImportMenu;
 
         Callable.From(async void () =>
         {
             while (MainWindow.GetInstance() == null)
                 await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             _engineVersion = GetLatestEngineVersion();
-            if (_tabBar.CurrentTab != 2)
+            if (_tabBar.CurrentTab != 3)
                 RunSearch(1);
         }).CallDeferred();
     }
@@ -118,13 +129,32 @@ public partial class AssetLib : PanelContainer
         _searchTimer.Stop();
         ClearFlow();
 
-        var manage = index == 2;
+        var manage = index == 3;
+        var library = index == 2;
         _searchBox.Visible = !manage;
-        _options.Visible = !manage;
+        _options.Visible = !manage && !library;
+        _import.Visible = library;
         if (manage)
             ShowManageTab();
+        else if (library)
+            ShowLibraryTab(_search.Text.Trim());
         else
             RunSearch(1);
+    }
+
+    /// <summary>The search box filters store results on the browse tabs and library
+    /// rows locally on the library tab.</summary>
+    private void OnSearchChanged()
+    {
+        if (_tabBar.CurrentTab == 2)
+        {
+            _searchTimer.Stop();
+            ShowLibraryTab(_search.Text.Trim());
+        }
+        else
+        {
+            _searchTimer.Start();
+        }
     }
 
     private void RunSearch(int page)
@@ -540,9 +570,12 @@ public partial class AssetLib : PanelContainer
         _dirDialog.Canceled += () => _directoryPicked = null;
     }
 
-    private void PickInstallDirectory(bool isTemplate, StoreAssetDetail detail, StoreRelease release, Label statusLabel)
+    private void PickInstallDirectory(bool isTemplate, StoreAssetDetail detail, StoreRelease release, Label statusLabel) =>
+        PickInstallTarget(isTemplate, path => StartInstall(detail, release, path, statusLabel));
+
+    private void PickInstallTarget(bool isTemplate, Action<string> onPicked)
     {
-        _directoryPicked = path => StartInstall(detail, release, path, statusLabel);
+        _directoryPicked = onPicked;
         _dirDialog.Title = isTemplate
             ? "Choose an empty folder for the new project"
             : "Choose the project folder to install into";
@@ -579,7 +612,7 @@ public partial class AssetLib : PanelContainer
             UpdateInstallStatus(statusLabel, result.Success
                 ? $"Installed {result.InstalledFiles.Count} files into {projectPath}."
                 : result.Message);
-            if (result.Success && _tabBar.CurrentTab == 2)
+            if (result.Success && _tabBar.CurrentTab == 3)
             {
                 ClearFlow();
                 ShowManageTab();
@@ -622,6 +655,232 @@ public partial class AssetLib : PanelContainer
     private static void UpdateInstallStatus(Label label, string text)
     {
         if (GodotObject.IsInstanceValid(label)) label.Text = text;
+    }
+
+    #endregion
+
+    #region Library tab
+
+    private void BuildImportControls()
+    {
+        _importMenu = new PopupMenu();
+        AddChild(_importMenu);
+        _importMenu.AddItem("Import .zip file...", ImportZipId);
+        _importMenu.AddItem("Import folder...", ImportFolderId);
+        _importMenu.IdPressed += HandleImportSelected;
+
+        _importZipDialog = new FileDialog
+        {
+            Access = FileDialog.AccessEnum.Filesystem,
+            FileMode = FileDialog.FileModeEnum.OpenFile
+        };
+        _importZipDialog.AddFilter("Zip archives", "*.zip");
+        AddChild(_importZipDialog);
+        _importZipDialog.FileSelected += path => ImportLocal(path);
+
+        _libraryRemoveDialog = new ConfirmationDialog();
+        _libraryRemoveDialog.SetOkButtonText("Remove");
+        _libraryRemoveDialog.SetCancelButtonText("Cancel");
+        AddChild(_libraryRemoveDialog);
+        _libraryRemoveDialog.Confirmed += () =>
+        {
+            var record = _pendingLibraryRemove;
+            _pendingLibraryRemove = null;
+            if (record == null) return;
+            var db = MainWindow.GetInstance()?.Context;
+            if (db == null) return;
+            try
+            {
+                AssetInstaller.RemoveFromLibrary(db, record);
+            }
+            catch (Exception ex)
+            {
+                GD.PrintErr($"Removing from the library failed: {ex}");
+            }
+            if (_tabBar.CurrentTab == 2)
+                ShowLibraryTab(_search.Text.Trim());
+        };
+        _libraryRemoveDialog.Canceled += () => _pendingLibraryRemove = null;
+    }
+
+    private void ShowImportMenu()
+    {
+        var pos = _import.GetGlobalPosition();
+        _importMenu.Position = new Vector2I((int)pos.X, (int)(pos.Y + _import.Size.Y) + 2);
+        _importMenu.Popup();
+    }
+
+    private void HandleImportSelected(long id)
+    {
+        switch (id)
+        {
+            case ImportZipId:
+                _importZipDialog.Title = "Choose the zip archive to import";
+                _importZipDialog.PopupCentered(new Vector2I(760, 520));
+                break;
+            case ImportFolderId:
+                _directoryPicked = path => ImportLocal(path);
+                _dirDialog.Title = "Choose the folder to import";
+                _dirDialog.PopupCentered(new Vector2I(760, 520));
+                break;
+        }
+    }
+
+    private async void ImportLocal(string sourcePath)
+    {
+        var db = MainWindow.GetInstance()?.Context;
+        if (db == null) return;
+
+        var installer = new AssetInstaller();
+        LibraryAsset record;
+        try
+        {
+            record = await installer.ImportLocalAsync(db, sourcePath);
+        }
+        catch (Exception ex)
+        {
+            GD.PrintErr($"Library import failed: {ex}");
+            OS.Alert(ex.Message, "Import failed");
+            return;
+        }
+
+        RunOnUiThread(() =>
+        {
+            GD.Print($"Imported \"{record.Name}\" into the library.");
+            if (_tabBar.CurrentTab == 2) ShowLibraryTab(_search.Text.Trim());
+        });
+    }
+
+    private void ShowLibraryTab(string filter)
+    {
+        var db = MainWindow.GetInstance()?.Context;
+        if (db == null)
+        {
+            SetStatus("The database is not ready yet.");
+            return;
+        }
+
+        var assets = db.LibraryAssets
+            .OrderByDescending(x => x.AddedAt)
+            .ToList();
+        if (!string.IsNullOrEmpty(filter))
+        {
+            assets = assets
+                .Where(x => x.Name.Contains(filter, StringComparison.OrdinalIgnoreCase)
+                    || x.Slug.Contains(filter, StringComparison.OrdinalIgnoreCase)
+                    || x.Publisher.Contains(filter, StringComparison.OrdinalIgnoreCase)
+                    || x.Description.Contains(filter, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+        }
+
+        ClearFlow();
+        if (assets.Count == 0)
+        {
+            SetStatus(string.IsNullOrEmpty(filter)
+                ? "Your library is empty. Add assets from the store, or import a zip or folder."
+                : "No library entries match the search.");
+            return;
+        }
+
+        _status.Visible = false;
+        foreach (var asset in assets)
+            AddLibraryRow(asset);
+    }
+
+    private void AddLibraryRow(LibraryAsset asset)
+    {
+        var row = new HBoxContainer();
+        row.AddThemeConstantOverride("separation", 12);
+        row.CustomMinimumSize = new Vector2(0, 64);
+
+        var info = new VBoxContainer();
+        info.AddThemeConstantOverride("separation", 2);
+        info.SizeFlagsVertical = Control.SizeFlags.ExpandFill;
+
+        var kind = asset.IsTemplate ? "Template" : "Addon";
+        var source = asset.IsLocal ? "imported" : $"by {asset.Publisher}";
+        info.AddChild(new Label { Text = $"{asset.Name}  ({kind} {asset.Version} {source})" });
+
+        var desc = !string.IsNullOrWhiteSpace(asset.Description) ? asset.Description : "No description provided.";
+        info.AddChild(new Label { Text = Elide(desc, 80), TooltipText = desc });
+
+        var rowStatus = new Label { AutowrapMode = TextServer.AutowrapMode.Word };
+        info.AddChild(rowStatus);
+
+        info.AddChild(new Label
+        {
+            Text = $"{asset.SizeBytes.FormatSize()}  ·  {Elide(asset.LibraryPath, 60)}",
+            TooltipText = asset.LibraryPath
+        });
+
+        var install = new Button { Text = "Install to Project...", SizeFlagsVertical = Control.SizeFlags.ShrinkCenter };
+        install.Pressed += () => PickInstallTarget(asset.IsTemplate, path => StartLibraryInstall(asset, path, rowStatus));
+
+        var openFolder = new Button { Text = "Open Folder", SizeFlagsVertical = Control.SizeFlags.ShrinkCenter };
+        openFolder.Pressed += () =>
+        {
+            try
+            {
+                if (!Directory.Exists(asset.LibraryPath)) Directory.CreateDirectory(asset.LibraryPath);
+                OS.ShellOpen(asset.LibraryPath);
+            }
+            catch (Exception ex)
+            {
+                GD.PrintErr($"Could not open the library folder: {ex.Message}");
+                RunOnUiThread(() => UpdateInstallStatus(rowStatus, $"Could not open the folder: {ex.Message}"));
+            }
+        };
+
+        var remove = new Button { Text = "Remove", SizeFlagsVertical = Control.SizeFlags.ShrinkCenter };
+        remove.Pressed += () => ConfirmLibraryRemove(asset);
+
+        row.AddChild(info);
+        row.AddChild(install);
+        row.AddChild(openFolder);
+        row.AddChild(remove);
+        _flow.AddChild(row);
+    }
+
+    private async void StartLibraryInstall(LibraryAsset asset, string projectPath, Label rowStatus)
+    {
+        var db = MainWindow.GetInstance()?.Context;
+        if (db == null) return;
+
+        RunOnUiThread(() => UpdateInstallStatus(rowStatus, $"Copying to {projectPath}..."));
+        var installer = new AssetInstaller();
+        AssetInstaller.InstallResult result;
+        try
+        {
+            result = await installer.InstallFromLibraryAsync(db, asset, projectPath);
+        }
+        catch (Exception ex)
+        {
+            GD.PrintErr($"Library installation failed: {ex}");
+            RunOnUiThread(() => UpdateInstallStatus(rowStatus, $"Installation failed: {ex.Message}"));
+            return;
+        }
+
+        RunOnUiThread(() =>
+        {
+            UpdateInstallStatus(rowStatus, result.Success
+                ? $"Installed {result.InstalledFiles.Count} files into {projectPath}."
+                : result.Message);
+            if (result.Success && _tabBar.CurrentTab == 3)
+            {
+                ClearFlow();
+                ShowManageTab();
+            }
+        });
+    }
+
+    private void ConfirmLibraryRemove(LibraryAsset asset)
+    {
+        _pendingLibraryRemove = asset;
+        _libraryRemoveDialog.DialogText =
+            $"Remove {asset.Name} ({asset.Version}) from the library?\n\n" +
+            $"The cached folder will be deleted:\n{asset.LibraryPath}\n\n" +
+            "Projects that already installed this asset are not affected.";
+        _libraryRemoveDialog.PopupCentered();
     }
 
     #endregion

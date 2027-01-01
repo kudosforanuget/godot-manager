@@ -65,6 +65,13 @@ layout_mode = 2
 size_flags_vertical = 4
 text = "Options "
 
+[node name="Import" type="Button" parent="VBoxContainer/SectionHeader/HBoxContainer/Buttons"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_vertical = 4
+visible = false
+text = "Import"
+
 [node name="NavSearch" type="MarginContainer" parent="VBoxContainer" unique_id=1839677696]
 custom_minimum_size = Vector2(0, 56)
 layout_mode = 2
@@ -81,10 +88,11 @@ layout_mode = 2
 size_flags_horizontal = 3
 theme_type_variation = &"NavBar"
 current_tab = 0
-tab_count = 3
+tab_count = 4
 tab_0/title = "Addons"
 tab_1/title = "Templates"
-tab_2/title = "Manage"
+tab_2/title = "Library"
+tab_3/title = "Manage"
 
 [node name="PanelContainer" type="PanelContainer" parent="VBoxContainer/NavSearch/HBoxContainer" unique_id=1407672460]
 custom_minimum_size = Vector2(244, 0)
