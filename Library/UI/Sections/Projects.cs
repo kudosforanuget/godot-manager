@@ -1,6 +1,7 @@
 #nullable enable
 using Godot;
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -26,6 +27,13 @@ public partial class Projects : PanelContainer
     private ConfirmationDialog? _confirmDialog;
     private InstalledStoreAsset? _pendingUninstall;
 
+    /// <summary>
+    /// The row built for each project in the list, keyed by project Id, so
+    /// post-install/uninstall updates can refresh a row's plugin badge
+    /// without rebuilding the whole list.
+    /// </summary>
+    private readonly Dictionary<int, ProjectLineItem> _linesById = new();
+
     [GodotOverride]
     public void OnReady()
     {
@@ -38,6 +46,7 @@ public partial class Projects : PanelContainer
             dlg.ProjectCreated += Populate;
         };
 
+        AddPlugin.Pressed += OpenAddPluginDialog;
         OpenGodot.Pressed += OpenSelectedProject;
 
         Populate();
@@ -57,6 +66,17 @@ public partial class Projects : PanelContainer
         if (db == null) return;
 
         ProjectList.Clear();
+        _linesById.Clear();
+
+        // Installed-plugin counts per project folder, for the row badges.
+        var addonCounts = new Dictionary<string, int>();
+        foreach (var record in db.InstalledStoreAssets.Where(r => r.Type == 0).ToList())
+        {
+            var dir = NormalizeDir(record.ProjectPath);
+            if (dir == null) continue;
+            addonCounts[dir] = addonCounts.GetValueOrDefault(dir) + 1;
+        }
+
         var projects = db.ProjectFiles
             .Include(p => p.EngineVersion)
             .ThenInclude(e => e.Release)
@@ -64,8 +84,11 @@ public partial class Projects : PanelContainer
             .ToList();
         foreach (var project in projects)
         {
+            var projectDir = NormalizeDir(project.Path);
             var line = ProjectLineItem.Instantiate(project);
+            line.SetAddonCount(projectDir != null ? addonCounts.GetValueOrDefault(projectDir) : 0);
             line.ProjectSelected += () => ToggleDetails(project.Id);
+            _linesById[project.Id] = line;
             ProjectList.AddItem(line);
         }
 
@@ -208,6 +231,10 @@ public partial class Projects : PanelContainer
             .OrderByDescending(r => r.InstalledAt)
             .ToList();
 
+        // Keep the row badge in sync with the records just listed.
+        if (_linesById.TryGetValue(project.Id, out var line))
+            line.SetAddonCount(records.Count);
+
         if (records.Count == 0)
         {
             NoPlugins.Visible = true;
@@ -291,28 +318,232 @@ public partial class Projects : PanelContainer
 
     #endregion
 
+    #region Add plugin picker
+
+    /// <summary>
+    /// Opens the "Add Plugin" picker for the project shown in the details
+    /// panel: lists the plugin library entries and installs the chosen one
+    /// into the project. Built as a code Window like the AssetLib/NewProject
+    /// dialogs; store search can be added as a second source later.
+    /// </summary>
+    private void OpenAddPluginDialog()
+    {
+        var project = _panelProject;
+        if (project == null) return;
+
+        var win = new Window
+        {
+            Title = $"Add Plugin - {GetProjectDisplayName(project)}",
+            Size = new Vector2I(560, 480),
+            MinSize = new Vector2I(440, 320)
+        };
+        AddChild(win);
+        win.CloseRequested += () => win.QueueFree();
+
+        var margin = new MarginContainer();
+        win.AddChild(margin);
+        margin.SetAnchorsPreset(Control.LayoutPreset.FullRect);
+        margin.AddThemeConstantOverride("margin_left", 20);
+        margin.AddThemeConstantOverride("margin_right", 20);
+        margin.AddThemeConstantOverride("margin_top", 16);
+        margin.AddThemeConstantOverride("margin_bottom", 16);
+
+        var vbox = new VBoxContainer();
+        margin.AddChild(vbox);
+        vbox.AddThemeConstantOverride("separation", 10);
+
+        vbox.AddChild(new Label
+        {
+            Text = $"Install a plugin from the library into {GetProjectDisplayName(project)}.",
+            AutowrapMode = TextServer.AutowrapMode.Word
+        });
+
+        var status = new Label
+        {
+            Visible = false,
+            AutowrapMode = TextServer.AutowrapMode.Word
+        };
+        vbox.AddChild(status);
+
+        var scroll = new ScrollContainer { SizeFlagsVertical = Control.SizeFlags.ExpandFill };
+        vbox.AddChild(scroll);
+        var listBox = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        listBox.AddThemeConstantOverride("separation", 8);
+        scroll.AddChild(listBox);
+
+        var empty = new Label
+        {
+            Text = "The plugin library is empty. Download plugins from the Assets tab first.",
+            Visible = false,
+            AutowrapMode = TextServer.AutowrapMode.Word
+        };
+        listBox.AddChild(empty);
+
+        var footer = new HBoxContainer();
+        footer.AddChild(new Control { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill });
+        var close = new Button { Text = "Close" };
+        close.Pressed += () => win.QueueFree();
+        footer.AddChild(close);
+        vbox.AddChild(footer);
+
+        // (Re)build the row list; called once now and again after every
+        // install attempt so the Installed states stay correct.
+        void RebuildRows()
+        {
+            foreach (Node child in listBox.GetChildren())
+            {
+                if (child == empty) continue;
+                listBox.RemoveChild(child);
+                child.QueueFree();
+            }
+
+            var db = MainWindow.GetInstance()?.Context;
+            if (db == null) return;
+
+            var assets = db.LibraryAssets
+                .Where(a => a.Type == 0)
+                .OrderByDescending(a => a.AddedAt)
+                .ToList();
+            empty.Visible = assets.Count == 0;
+
+            // Materialized first: SameDirectory cannot be translated to SQL.
+            var projectRecords = db.InstalledStoreAssets
+                .ToList()
+                .Where(r => r.Type == 0 && SameDirectory(r.ProjectPath, project.Path))
+                .ToList();
+
+            foreach (var asset in assets)
+            {
+                var row = new HBoxContainer();
+                row.AddThemeConstantOverride("separation", 8);
+
+                var info = new VBoxContainer();
+                info.AddThemeConstantOverride("separation", 2);
+                info.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+
+                var name = string.IsNullOrWhiteSpace(asset.Name) ? asset.Key : asset.Name;
+                info.AddChild(new Label
+                {
+                    Text = Elide(name, 40),
+                    TooltipText = string.IsNullOrWhiteSpace(asset.Description) ? name : asset.Description,
+                });
+                var version = string.IsNullOrWhiteSpace(asset.Version) ? "local" : asset.Version;
+                var meta = asset.IsLocal ? $"{version} · imported from disk" : $"{version} · {asset.Publisher}";
+                var metaLabel = new Label { Text = meta };
+                metaLabel.AddThemeColorOverride("font_color", new Color(0.62f, 0.62f, 0.62f));
+                info.AddChild(metaLabel);
+
+                row.AddChild(info);
+
+                // Already in this project? Keyed on publisher/slug/version
+                // like the install records; note a second version install
+                // replaces the record for the same publisher/slug.
+                var installed = projectRecords.Any(r =>
+                    r.Publisher == asset.Publisher
+                    && r.Slug == asset.Slug
+                    && r.ReleaseVersion == asset.Version);
+
+                var install = new Button
+                {
+                    Text = installed ? "Installed" : "Install",
+                    Disabled = installed,
+                    SizeFlagsVertical = Control.SizeFlags.ShrinkCenter
+                };
+                if (!installed)
+                    install.Pressed += () => StartPickerInstall(asset, project, status, RebuildRows);
+                row.AddChild(install);
+
+                listBox.AddChild(row);
+            }
+        }
+
+        RebuildRows();
+    }
+
+    private async void StartPickerInstall(LibraryAsset asset, ProjectFile project, Label status, Action rebuildRows)
+    {
+        var db = MainWindow.GetInstance()?.Context;
+        if (db == null) return;
+
+        SetPickerStatus(status, $"Copying to {project.Path}...");
+        var installer = new AssetInstaller();
+        AssetInstaller.InstallResult result;
+        try
+        {
+            result = await installer.InstallFromLibraryAsync(db, asset, project.Path);
+        }
+        catch (Exception ex)
+        {
+            GD.PrintErr($"Library installation failed: {ex}");
+            SetPickerStatus(status, $"Installation failed: {ex.Message}");
+            rebuildRows();
+            return;
+        }
+
+        if (result.Success)
+        {
+            SetPickerStatus(status, $"Installed {result.InstalledFiles.Count} files into {project.Path}.");
+            // Refresh the panel's plugin rows and the project row badge.
+            if (_panelProject != null) BuildPluginList(_panelProject);
+        }
+        else
+        {
+            SetPickerStatus(status, result.Message);
+        }
+        rebuildRows();
+    }
+
+    private static void SetPickerStatus(Label status, string message)
+    {
+        status.Text = message;
+        status.Visible = !string.IsNullOrEmpty(message);
+    }
+
+    #endregion
+
     #region Helpers
 
     /// <summary>
     /// Mirrors AssetInstaller.NormalizeDir (private there): an absolute path
     /// without a trailing separator, so install records match the project no
-    /// matter how either path was written.
+    /// matter how either path was written. Null when the path cannot be
+    /// normalized.
     /// </summary>
-    private static bool SameDirectory(string a, string b)
+    private static string? NormalizeDir(string path)
     {
         try
         {
-            return Path.GetFullPath(a).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
-                == Path.GetFullPath(b).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            return Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         }
         catch (Exception)
         {
-            return false;
+            return null;
         }
+    }
+
+    private static bool SameDirectory(string a, string b)
+    {
+        var dirA = NormalizeDir(a);
+        return dirA != null && dirA == NormalizeDir(b);
     }
 
     private static string Elide(string text, int maxLength) =>
         string.IsNullOrEmpty(text) || text.Length <= maxLength ? text : text[..(maxLength - 1)] + "...";
+
+    /// <summary>
+    /// Display name for a project: its Name when set, otherwise the last
+    /// folder segment of its path (mirrors AssetLib.GetProjectDisplayName).
+    /// </summary>
+    private static string GetProjectDisplayName(ProjectFile project)
+    {
+        if (!string.IsNullOrWhiteSpace(project.Name)) return project.Name;
+        if (string.IsNullOrWhiteSpace(project.Path)) return "Project";
+
+        var trimmed = project.Path.TrimEnd('\\', '/');
+        var index = Math.Max(trimmed.LastIndexOf('\\'), trimmed.LastIndexOf('/'));
+        var name = index >= 0 ? trimmed[(index + 1)..] : trimmed;
+        return string.IsNullOrEmpty(name) ? project.Path : name;
+    }
 
     #endregion
 }

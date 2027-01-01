@@ -191,6 +191,11 @@ layout_mode = 2
 theme_override_colors/font_color = Color(0.62, 0.62, 0.62, 1)
 text = "No plugins installed for this project yet."
 
+[node name="AddPlugin" type="Button" parent="VBoxContainer/MainSection/Split/ProjectDetails/Margin/VBoxContainer" unique_id=733100013]
+unique_name_in_owner = true
+layout_mode = 2
+text = "Add Plugin..."
+
 [node name="OpenGodot" type="Button" parent="VBoxContainer/MainSection/Split/ProjectDetails/Margin/VBoxContainer" unique_id=733100012]
 unique_name_in_owner = true
 layout_mode = 2

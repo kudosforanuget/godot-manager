@@ -19,13 +19,27 @@ public partial class ProjectLineItem : PanelContainer
     private const string StarGlyph = "󰓎";
     private const string LinkGlyph = "󰌷";
     private const string UnlinkGlyph = "󰌸";
+    private const string PuzzleGlyph = "󰐱";
 
     private ProjectFile? _project;
+    private int _addonCount;
+    private bool _badgeReady;
 
     [OnInstantiate]
     public void Initialize(ProjectFile project)
     {
         _project = project;
+    }
+
+    /// <summary>
+    /// Sets the number of store plugins installed for the project, shown as a
+    /// badge next to the engine version. Safe to call before or after the row
+    /// enters the tree: values assigned early are rendered in OnReady.
+    /// </summary>
+    public void SetAddonCount(int count)
+    {
+        _addonCount = count;
+        if (_badgeReady) RenderAddonBadge();
     }
 
     [GodotOverride]
@@ -48,6 +62,10 @@ public partial class ProjectLineItem : PanelContainer
             ? ""
             : release.Version.ToNormalizedStringNoSpecial() +
               (!string.IsNullOrEmpty(engine!.DotnetEditor) ? " - MONO" : "");
+
+        // Plugin-count badge; from here on SetAddonCount updates it live.
+        _badgeReady = true;
+        RenderAddonBadge();
 
         // Whole-row click target: the row root consumes clicks and emits
         // ProjectSelected. Most descendants already let clicks through
@@ -74,6 +92,16 @@ public partial class ProjectLineItem : PanelContainer
             control.MouseFilter = Control.MouseFilterEnum.Ignore;
         foreach (Node child in node.GetChildren())
             MakeClickTransparent(child);
+    }
+
+    private void RenderAddonBadge()
+    {
+        AddonBadge.Visible = _addonCount > 0;
+        if (_addonCount <= 0) return;
+
+        AddonCount.Text = $"{PuzzleGlyph} {_addonCount}";
+        var plural = _addonCount == 1 ? "plugin" : "plugins";
+        AddonCount.TooltipText = $"{_addonCount} {plural} installed";
     }
 
     public override partial void _Ready();
