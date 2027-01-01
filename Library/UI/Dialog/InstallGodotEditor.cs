@@ -242,6 +242,9 @@ public partial class InstallGodotEditor : PanelContainer
         if (csharp)
             engine.DotnetEditor = dotnet;
         engine.Release = _selectedRelease;
+        // The first install becomes the default engine unless the user
+        // already has one marked as default.
+        engine.IsDefault = !_appContext.EngineVersions.Any(e => e.IsDefault);
         _appContext.EngineVersions.Add(engine);
         _appContext.SaveChanges();
         this.EmitSignalDeferred(SignalName.NewInstallCompleted);

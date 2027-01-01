@@ -69,10 +69,25 @@ unique_name_in_owner = true
 layout_mode = 2
 text = "(4.5.1-stable)"
 
-[node name="Installpath" type="Label" parent="HBoxContainer/VBoxContainer" unique_id=1825920701]
+[node name="InfoBox" type="VBoxContainer" parent="HBoxContainer/VBoxContainer" unique_id=1834567801]
+layout_mode = 2
+
+[node name="SourceLabel" type="Label" parent="HBoxContainer/VBoxContainer/InfoBox" unique_id=1834567802]
 unique_name_in_owner = true
 layout_mode = 2
-text = "/home/eumario/.local/share/godot-mangaer/versions/4.5.1-stable"
+text = "Source: https://github.com/godotengine/godot/releases/download/4.5.1-stable/Godot_v4.5.1-stable_win64.exe.zip"
+label_settings = SubResource("LabelSettings_yxw0b")
+
+[node name="SizeLabel" type="Label" parent="HBoxContainer/VBoxContainer/InfoBox" unique_id=1834567803]
+unique_name_in_owner = true
+layout_mode = 2
+text = "Size: 62.5 MB"
+label_settings = SubResource("LabelSettings_yxw0b")
+
+[node name="LocationLabel" type="Label" parent="HBoxContainer/VBoxContainer/InfoBox" unique_id=1834567804]
+unique_name_in_owner = true
+layout_mode = 2
+text = "/home/eumario/.local/share/godot-manager/versions/4.5.1-stable"
 label_settings = SubResource("LabelSettings_yxw0b")
 
 [node name="Control2" type="Control" parent="HBoxContainer/VBoxContainer" unique_id=956722808]

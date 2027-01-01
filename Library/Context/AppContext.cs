@@ -48,20 +48,7 @@ public class AppContext : DbContext
         if (!wasOpen) connection.Open();
         try
         {
-            using var command = connection.CreateCommand();
-            command.CommandText = "PRAGMA table_info('EngineReleases');";
-            using var reader = command.ExecuteReader();
-            var hasPrereleaseColumn = false;
-            while (reader.Read())
-            {
-                if (reader.GetString(1) == "IsPrerelease")
-                {
-                    hasPrereleaseColumn = true;
-                    break;
-                }
-            }
-
-            if (!hasPrereleaseColumn)
+            if (!ColumnExists(connection, "EngineReleases", "IsPrerelease"))
             {
                 context.Database.ExecuteSqlRaw(
                     "ALTER TABLE \"EngineReleases\" ADD COLUMN \"IsPrerelease\" INTEGER NOT NULL DEFAULT 0;");
@@ -72,11 +59,31 @@ public class AppContext : DbContext
                     "OR \"Version\" LIKE '%-beta%' OR \"Version\" LIKE '%-rc%';");
                 GD.Print("Migrated EngineReleases: added IsPrerelease column.");
             }
+
+            if (!ColumnExists(connection, "EngineVersions", "IsDefault"))
+            {
+                context.Database.ExecuteSqlRaw(
+                    "ALTER TABLE \"EngineVersions\" ADD COLUMN \"IsDefault\" INTEGER NOT NULL DEFAULT 0;");
+                GD.Print("Migrated EngineVersions: added IsDefault column.");
+            }
         }
         finally
         {
             if (!wasOpen) connection.Close();
         }
+    }
+
+    private static bool ColumnExists(System.Data.Common.DbConnection connection, string table, string column)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = $"PRAGMA table_info('{table}');";
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+        {
+            if (reader.GetString(1) == column) return true;
+        }
+
+        return false;
     }
 
     private readonly Dictionary<string, EngineRelease> _latestStableByRepo = new();

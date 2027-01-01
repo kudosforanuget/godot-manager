@@ -14,6 +14,12 @@ public class EngineVersion
     public string DotnetEditor { get; set; }
     public string Arguments { get; set; }
 
+    /// <summary>
+    /// Marks this install as the default engine. Shown with a "Default" tag in
+    /// the installs list and used to preselect the engine for new projects.
+    /// </summary>
+    public bool IsDefault { get; set; }
+
     [NotMapped] public bool IsGodot4 => Release.Version.Major == 4;
     [NotMapped] public bool IsGodot3 => Release.Version.Major == 3;
     [NotMapped] public bool IsGodot2 => Release.Version.Major == 2;

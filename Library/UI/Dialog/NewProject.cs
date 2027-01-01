@@ -10,6 +10,7 @@ using GodotManager.Library.Database;
 using GodotManager.Library.Network;
 using GodotManager.Library.Network.Store;
 using GodotManager.Library.Util;
+using Microsoft.EntityFrameworkCore;
 using AppContext = GodotManager.Library.Database.AppContext;
 using Timer = Godot.Timer;
 
@@ -39,8 +40,21 @@ public partial class NewProject : PanelContainer
     {
         _appContext = MainWindow.GetInstance()!.Context;
         EngineVersion.Clear();
-        foreach (var version in _appContext.EngineVersions.OrderByDescending(e => e.Release.Version))
-            EngineVersion.AddItem(version.VersionTag, version.Id);
+        // Sorted in memory: the Version column is stored as a string, which
+        // would order "4.10.0" before "4.9.0" in SQL.
+        var versions = _appContext.EngineVersions
+            .Include(e => e.Release)
+            .ToList()
+            .Where(e => e.Release != null)
+            .OrderByDescending(e => e.Release.Version)
+            .ToList();
+        for (var i = 0; i < versions.Count; i++)
+        {
+            EngineVersion.AddItem(versions[i].VersionTag, versions[i].Id);
+            // Preselect the engine marked as default in the installs list.
+            if (versions[i].IsDefault)
+                EngineVersion.Select(i);
+        }
 
         CloseButton.Pressed += QueueFree;
         Cancel.Pressed += QueueFree;

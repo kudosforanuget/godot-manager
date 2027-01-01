@@ -12,6 +12,7 @@ using GodotManager.Library.Models;
 using GodotManager.Library.Network;
 using GodotManager.Library.Network.Store;
 using GodotManager.Library.Util;
+using Microsoft.EntityFrameworkCore;
 using Timer = Godot.Timer;
 
 /// <summary>
@@ -682,7 +683,12 @@ public partial class AssetLib : PanelContainer
         if (db == null) return null;
         try
         {
+            // Sorted in memory: the Version column is stored as a string, which
+            // would order "4.10.0" before "4.9.0" in SQL.
             return db.EngineVersions
+                .Include(e => e.Release)
+                .ToList()
+                .Where(e => e.Release != null)
                 .OrderByDescending(e => e.Release.Version)
                 .FirstOrDefault()?.Release.Version;
         }
