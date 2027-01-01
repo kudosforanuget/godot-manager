@@ -34,6 +34,9 @@ public class InstalledStoreAsset
     /// <summary>JSON serialized list of file paths installed by this record.</summary>
     public string FilesJson { get; set; } = "[]";
 
+    /// <summary>0 = downloaded straight from the store, 1 = copied from the plugin library.</summary>
+    public int Source { get; set; }
+
     public DateTime InstalledAt { get; set; } = DateTime.UtcNow;
 
     /// <summary>Store identity key, e.g. "ramokz/phantom-camera".</summary>

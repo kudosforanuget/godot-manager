@@ -69,6 +69,15 @@ public class AppContext : DbContext
                 GD.Print("Migrated EngineVersions: added IsDefault column.");
             }
 
+            // Installed records gained a Source flag once the plugin library existed,
+            // so older databases have installs with no way to tell library copies apart.
+            if (!ColumnExists(connection, "InstalledStoreAssets", "Source"))
+            {
+                context.Database.ExecuteSqlRaw(
+                    "ALTER TABLE \"InstalledStoreAssets\" ADD COLUMN \"Source\" INTEGER NOT NULL DEFAULT 0;");
+                GD.Print("Migrated InstalledStoreAssets: added Source column.");
+            }
+
             // The plugin/template library is a newer concept than the per-project
             // install records, so older databases have no LibraryAssets table yet.
             if (!TableExists(connection, "LibraryAssets"))

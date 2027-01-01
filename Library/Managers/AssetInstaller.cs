@@ -650,6 +650,7 @@ public class AssetInstaller
             ReleaseVersion = release.Version,
             InstallRoot = installRoot,
             InstalledAt = DateTime.UtcNow,
+            Source = 0,
             Files = files
         });
         db.SaveChanges();
@@ -672,6 +673,7 @@ public class AssetInstaller
             ReleaseVersion = libraryAsset.Version,
             InstallRoot = projectDir,
             InstalledAt = DateTime.UtcNow,
+            Source = 1,
             Files = files
         });
         db.SaveChanges();

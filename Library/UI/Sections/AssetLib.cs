@@ -922,8 +922,9 @@ public partial class AssetLib : PanelContainer
 
         var name = StoreClient.TryGetCachedDisplayName(record.Publisher, record.Slug) ?? record.Key;
         var kind = record.Type == 1 ? "Template" : "Addon";
+        var source = record.Source == 1 ? "from library" : "downloaded";
         info.AddChild(new Label { Text = $"{name}  ({kind} {record.ReleaseVersion})" });
-        info.AddChild(new Label { Text = $"Installed {record.InstalledAt.ToLocalTime():yyyy-MM-dd HH:mm}" });
+        info.AddChild(new Label { Text = $"Installed {record.InstalledAt.ToLocalTime():yyyy-MM-dd HH:mm} · {source}" });
         info.AddChild(new Label { Text = Elide(record.ProjectPath, 60), TooltipText = record.ProjectPath });
 
         var uninstall = new Button { Text = "Uninstall", SizeFlagsVertical = Control.SizeFlags.ShrinkCenter };
