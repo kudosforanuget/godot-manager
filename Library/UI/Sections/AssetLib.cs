@@ -424,10 +424,16 @@ public partial class AssetLib : PanelContainer
         var buttonRow = new HBoxContainer();
         buttonRow.AddThemeConstantOverride("separation", 8);
         var installButton = new Button { Text = isTemplate ? "Install Template" : "Install Addon" };
+        var libraryButton = new Button
+        {
+            Text = "Add to Library",
+            TooltipText = "Cache this release in the plugin library so it can be installed into projects without downloading again."
+        };
         var storeButton = new Button { Text = "View on Store" };
         buttonRow.AddChild(installButton);
-        buttonRow.AddChild(storeButton);
+        buttonRow.AddChild(libraryButton);
         buttonRow.AddChild(new Control { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill });
+        buttonRow.AddChild(storeButton);
         vbox.AddChild(buttonRow);
 
         for (var i = 0; i < releases.Count; i++)
@@ -474,6 +480,18 @@ public partial class AssetLib : PanelContainer
 
             statusLabel.Text = "Choosing a destination folder...";
             PickInstallDirectory(isTemplate, detail, release, statusLabel);
+        };
+
+        libraryButton.Pressed += () =>
+        {
+            if (releaseOption.Selected < 0 || releaseOption.Selected >= releases.Count)
+            {
+                statusLabel.Text = "No release selected.";
+                return;
+            }
+
+            // The library is a cache, not an install: no compatibility gate here.
+            StartAddToLibrary(detail, releases[releaseOption.Selected], statusLabel);
         };
 
         win.PopupCentered(new Vector2I(520, 420));
@@ -567,6 +585,38 @@ public partial class AssetLib : PanelContainer
                 ShowManageTab();
             }
         });
+    }
+
+    private async void StartAddToLibrary(StoreAssetDetail detail, StoreRelease release, Label statusLabel)
+    {
+        var db = MainWindow.GetInstance()?.Context;
+        if (db == null)
+        {
+            RunOnUiThread(() => UpdateInstallStatus(statusLabel, "The database is not ready yet."));
+            return;
+        }
+
+        var alreadyCached = db.LibraryAssets.Any(x =>
+            x.Publisher == detail.Publisher.Slug && x.Slug == detail.Slug && x.Version == release.Version);
+        RunOnUiThread(() => UpdateInstallStatus(statusLabel,
+            alreadyCached
+                ? $"Refreshing the library copy of {release.Version}..."
+                : $"Downloading {release.Version} into the library..."));
+
+        var installer = new AssetInstaller();
+        try
+        {
+            await installer.AddToLibraryAsync(db, detail, release);
+        }
+        catch (Exception ex)
+        {
+            GD.PrintErr($"Adding to the library failed: {ex}");
+            RunOnUiThread(() => UpdateInstallStatus(statusLabel, $"Could not add to the library: {ex.Message}"));
+            return;
+        }
+
+        RunOnUiThread(() => UpdateInstallStatus(statusLabel,
+            $"{detail.Name} {release.Version} is ready in your library."));
     }
 
     private static void UpdateInstallStatus(Label label, string text)
