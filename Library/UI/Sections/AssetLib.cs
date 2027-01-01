@@ -18,8 +18,9 @@ using Timer = Godot.Timer;
 /// <summary>
 /// The Asset Library section. Browses addons and templates from the official Godot
 /// store (https://store.godotengine.org/api/v1), installs them into projects and
-/// manages previously installed assets. Addons and templates share one StoreClient
-/// and differ only by the API "type" filter and the unpack destination.
+/// merges the plugin library with the per-project install list into a single
+/// Assets tab. Addons and templates share one StoreClient and differ only by the
+/// API "type" filter and the unpack destination.
 /// </summary>
 public partial class AssetLib : PanelContainer
 {
@@ -42,7 +43,6 @@ public partial class AssetLib : PanelContainer
     private Button _options = null!;
     private HFlowContainer _flow = null!;
     private Label _status = null!;
-    private PanelContainer _searchBox = null!;
     private PackedScene _cardScene = null!;
 
     private PopupMenu _optionsMenu = null!;
@@ -81,7 +81,6 @@ public partial class AssetLib : PanelContainer
         _import = GetNode<Button>("%Import");
         _flow = GetNode<HFlowContainer>("%HFlowContainer");
         _status = GetNode<Label>("%Status");
-        _searchBox = GetNode<PanelContainer>("VBoxContainer/NavSearch/HBoxContainer/PanelContainer");
         _cardScene = GD.Load<PackedScene>(CardScenePath);
 
         BuildOptionsMenu();
@@ -98,7 +97,7 @@ public partial class AssetLib : PanelContainer
         _search.TextSubmitted += _ =>
         {
             _searchTimer.Stop();
-            if (_tabBar.CurrentTab == 2) ShowLibraryTab(_search.Text.Trim());
+            if (_tabBar.CurrentTab == 2) ShowAssetsTab(_search.Text.Trim());
             else RunSearch(1);
         };
         _options.Pressed += ShowOptionsMenu;
@@ -109,7 +108,7 @@ public partial class AssetLib : PanelContainer
             while (MainWindow.GetInstance() == null)
                 await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             _engineVersion = GetLatestEngineVersion();
-            if (_tabBar.CurrentTab != 3)
+            if (_tabBar.CurrentTab != 2)
                 RunSearch(1);
         }).CallDeferred();
     }
@@ -129,27 +128,23 @@ public partial class AssetLib : PanelContainer
         _searchTimer.Stop();
         ClearFlow();
 
-        var manage = index == 3;
-        var library = index == 2;
-        _searchBox.Visible = !manage;
-        _options.Visible = !manage && !library;
-        _import.Visible = library;
-        if (manage)
-            ShowManageTab();
-        else if (library)
-            ShowLibraryTab(_search.Text.Trim());
+        var assets = index == 2;
+        _options.Visible = !assets;
+        _import.Visible = assets;
+        if (assets)
+            ShowAssetsTab(_search.Text.Trim());
         else
             RunSearch(1);
     }
 
-    /// <summary>The search box filters store results on the browse tabs and library
-    /// rows locally on the library tab.</summary>
+    /// <summary>The search box filters store results on the browse tabs and
+    /// asset rows locally on the assets tab.</summary>
     private void OnSearchChanged()
     {
         if (_tabBar.CurrentTab == 2)
         {
             _searchTimer.Stop();
-            ShowLibraryTab(_search.Text.Trim());
+            ShowAssetsTab(_search.Text.Trim());
         }
         else
         {
@@ -612,10 +607,10 @@ public partial class AssetLib : PanelContainer
             UpdateInstallStatus(statusLabel, result.Success
                 ? $"Installed {result.InstalledFiles.Count} files into {projectPath}."
                 : result.Message);
-            if (result.Success && _tabBar.CurrentTab == 3)
+            if (result.Success && _tabBar.CurrentTab == 2)
             {
                 ClearFlow();
-                ShowManageTab();
+                ShowAssetsTab(_search.Text.Trim());
             }
         });
     }
@@ -659,7 +654,7 @@ public partial class AssetLib : PanelContainer
 
     #endregion
 
-    #region Library tab
+    #region Assets tab
 
     private void BuildImportControls()
     {
@@ -698,7 +693,7 @@ public partial class AssetLib : PanelContainer
                 GD.PrintErr($"Removing from the library failed: {ex}");
             }
             if (_tabBar.CurrentTab == 2)
-                ShowLibraryTab(_search.Text.Trim());
+                ShowAssetsTab(_search.Text.Trim());
         };
         _libraryRemoveDialog.Canceled += () => _pendingLibraryRemove = null;
     }
@@ -747,11 +742,17 @@ public partial class AssetLib : PanelContainer
         RunOnUiThread(() =>
         {
             GD.Print($"Imported \"{record.Name}\" into the library.");
-            if (_tabBar.CurrentTab == 2) ShowLibraryTab(_search.Text.Trim());
+            if (_tabBar.CurrentTab == 2) ShowAssetsTab(_search.Text.Trim());
         });
     }
 
-    private void ShowLibraryTab(string filter)
+    /// <summary>
+    /// One row of the merged assets list: the library cache entry for an asset
+    /// (when it has one) merged with its per-project installations.
+    /// </summary>
+    private sealed record AssetEntry(LibraryAsset? Library, List<InstalledStoreAsset> Installs);
+
+    private void ShowAssetsTab(string filter)
     {
         var db = MainWindow.GetInstance()?.Context;
         if (db == null)
@@ -760,85 +761,166 @@ public partial class AssetLib : PanelContainer
             return;
         }
 
-        var assets = db.LibraryAssets
-            .OrderByDescending(x => x.AddedAt)
-            .ToList();
-        if (!string.IsNullOrEmpty(filter))
+        var library = db.LibraryAssets.ToList();
+        var installs = db.InstalledStoreAssets.ToList();
+
+        var installGroups = installs
+            .GroupBy(r => (r.Publisher, r.Slug, r.Type))
+            .ToDictionary(g => g.Key, g => g.OrderByDescending(r => r.InstalledAt).ToList());
+
+        var rows = new List<AssetEntry>();
+        var seen = new HashSet<(string, string, int)>();
+        foreach (var asset in library.OrderByDescending(x => x.AddedAt))
         {
-            assets = assets
-                .Where(x => x.Name.Contains(filter, StringComparison.OrdinalIgnoreCase)
-                    || x.Slug.Contains(filter, StringComparison.OrdinalIgnoreCase)
-                    || x.Publisher.Contains(filter, StringComparison.OrdinalIgnoreCase)
-                    || x.Description.Contains(filter, StringComparison.OrdinalIgnoreCase))
-                .ToList();
+            var key = (asset.Publisher, asset.Slug, asset.Type);
+            seen.Add(key);
+            if (installGroups.TryGetValue(key, out var matching))
+                rows.Add(new AssetEntry(asset, matching));
+            else
+                rows.Add(new AssetEntry(asset, []));
+        }
+        foreach (var pair in installGroups.OrderByDescending(p => p.Value.Max(r => r.InstalledAt)))
+        {
+            if (seen.Contains(pair.Key)) continue;
+            rows.Add(new AssetEntry(null, pair.Value));
         }
 
+        if (!string.IsNullOrEmpty(filter))
+            rows = rows.Where(row => MatchesAssetFilter(row, filter)).ToList();
+
         ClearFlow();
-        if (assets.Count == 0)
+        if (rows.Count == 0)
         {
             SetStatus(string.IsNullOrEmpty(filter)
-                ? "Your library is empty. Add assets from the store, or import a zip or folder."
-                : "No library entries match the search.");
+                ? "No assets yet. Add them from the store, or import a zip or folder."
+                : "No assets match the search.");
             return;
         }
 
         _status.Visible = false;
-        foreach (var asset in assets)
-            AddLibraryRow(asset);
+        foreach (var row in rows)
+            AddAssetRow(row);
     }
 
-    private void AddLibraryRow(LibraryAsset asset)
+    private static bool MatchesAssetFilter(AssetEntry row, string filter)
     {
-        var row = new HBoxContainer();
-        row.AddThemeConstantOverride("separation", 12);
-        row.CustomMinimumSize = new Vector2(0, 64);
+        var asset = row.Library;
+        if (asset != null)
+        {
+            return asset.Name.Contains(filter, StringComparison.OrdinalIgnoreCase)
+                || asset.Slug.Contains(filter, StringComparison.OrdinalIgnoreCase)
+                || asset.Publisher.Contains(filter, StringComparison.OrdinalIgnoreCase)
+                || asset.Description.Contains(filter, StringComparison.OrdinalIgnoreCase);
+        }
+
+        foreach (var record in row.Installs)
+        {
+            var name = StoreClient.TryGetCachedDisplayName(record.Publisher, record.Slug) ?? record.Key;
+            if (name.Contains(filter, StringComparison.OrdinalIgnoreCase)
+                || record.Slug.Contains(filter, StringComparison.OrdinalIgnoreCase)
+                || record.Publisher.Contains(filter, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    private void AddAssetRow(AssetEntry row)
+    {
+        var library = row.Library;
+        var installs = row.Installs;
+
+        var kind = (library?.Type ?? installs[0].Type) == 1 ? "Template" : "Addon";
+        var name = library != null
+            ? library.Name
+            : StoreClient.TryGetCachedDisplayName(installs[0].Publisher, installs[0].Slug) ?? installs[0].Key;
+
+        var rowWidget = new HBoxContainer();
+        rowWidget.AddThemeConstantOverride("separation", 12);
+        rowWidget.CustomMinimumSize = new Vector2(0, 64);
 
         var info = new VBoxContainer();
         info.AddThemeConstantOverride("separation", 2);
         info.SizeFlagsVertical = Control.SizeFlags.ExpandFill;
 
-        var kind = asset.IsTemplate ? "Template" : "Addon";
-        var source = asset.IsLocal ? "imported" : $"by {asset.Publisher}";
-        info.AddChild(new Label { Text = $"{asset.Name}  ({kind} {asset.Version} {source})" });
+        info.AddChild(new Label { Text = $"{name}  ({kind})" });
 
-        var desc = !string.IsNullOrWhiteSpace(asset.Description) ? asset.Description : "No description provided.";
-        info.AddChild(new Label { Text = Elide(desc, 80), TooltipText = desc });
+        var badges = new List<string>();
+        if (library != null)
+        {
+            var source = library.IsLocal ? "imported" : $"by {library.Publisher}";
+            badges.Add($"In library · {library.Version} · {source}");
+        }
+        if (installs.Count > 0)
+            badges.Add(installs.Count == 1 ? "Installed in 1 project" : $"Installed in {installs.Count} projects");
+        if (badges.Count > 0)
+            info.AddChild(new Label { Text = string.Join("  ·  ", badges) });
+
+        if (library != null)
+        {
+            info.AddChild(new Label
+            {
+                Text = $"{library.SizeBytes.FormatSize()}  ·  {Elide(library.LibraryPath, 60)}",
+                TooltipText = library.LibraryPath
+            });
+        }
+
+        foreach (var record in installs)
+        {
+            var projectLine = new HBoxContainer();
+            projectLine.AddThemeConstantOverride("separation", 8);
+
+            var projectName = GetProjectDisplayName(record.ProjectPath);
+            var version = string.IsNullOrWhiteSpace(record.ReleaseVersion) ? "" : $" {record.ReleaseVersion}";
+            var source = record.Source == 1 ? "from library" : "downloaded";
+            projectLine.AddChild(new Label
+            {
+                Text = $"    {projectName}{version} · {source} · {Elide(record.ProjectPath, 50)}",
+                TooltipText = record.ProjectPath,
+                SizeFlagsVertical = Control.SizeFlags.ShrinkCenter
+            });
+
+            var uninstall = new Button { Text = "Uninstall", SizeFlagsVertical = Control.SizeFlags.ShrinkCenter };
+            uninstall.Pressed += () => ConfirmUninstall(record, name);
+            projectLine.AddChild(uninstall);
+
+            info.AddChild(projectLine);
+        }
 
         var rowStatus = new Label { AutowrapMode = TextServer.AutowrapMode.Word };
         info.AddChild(rowStatus);
 
-        info.AddChild(new Label
+        rowWidget.AddChild(info);
+
+        if (library != null)
         {
-            Text = $"{asset.SizeBytes.FormatSize()}  ·  {Elide(asset.LibraryPath, 60)}",
-            TooltipText = asset.LibraryPath
-        });
+            var asset = library;
+            var install = new Button { Text = "Install to Project...", SizeFlagsVertical = Control.SizeFlags.ShrinkCenter };
+            install.Pressed += () => PickInstallTarget(asset.IsTemplate, path => StartLibraryInstall(asset, path, rowStatus));
 
-        var install = new Button { Text = "Install to Project...", SizeFlagsVertical = Control.SizeFlags.ShrinkCenter };
-        install.Pressed += () => PickInstallTarget(asset.IsTemplate, path => StartLibraryInstall(asset, path, rowStatus));
-
-        var openFolder = new Button { Text = "Open Folder", SizeFlagsVertical = Control.SizeFlags.ShrinkCenter };
-        openFolder.Pressed += () =>
-        {
-            try
+            var openFolder = new Button { Text = "Open Folder", SizeFlagsVertical = Control.SizeFlags.ShrinkCenter };
+            openFolder.Pressed += () =>
             {
-                if (!Directory.Exists(asset.LibraryPath)) Directory.CreateDirectory(asset.LibraryPath);
-                OS.ShellOpen(asset.LibraryPath);
-            }
-            catch (Exception ex)
-            {
-                GD.PrintErr($"Could not open the library folder: {ex.Message}");
-                RunOnUiThread(() => UpdateInstallStatus(rowStatus, $"Could not open the folder: {ex.Message}"));
-            }
-        };
+                try
+                {
+                    if (!Directory.Exists(asset.LibraryPath)) Directory.CreateDirectory(asset.LibraryPath);
+                    OS.ShellOpen(asset.LibraryPath);
+                }
+                catch (Exception ex)
+                {
+                    GD.PrintErr($"Could not open the library folder: {ex.Message}");
+                    RunOnUiThread(() => UpdateInstallStatus(rowStatus, $"Could not open the folder: {ex.Message}"));
+                }
+            };
 
-        var remove = new Button { Text = "Remove", SizeFlagsVertical = Control.SizeFlags.ShrinkCenter };
-        remove.Pressed += () => ConfirmLibraryRemove(asset);
+            var remove = new Button { Text = "Remove", SizeFlagsVertical = Control.SizeFlags.ShrinkCenter };
+            remove.Pressed += () => ConfirmLibraryRemove(asset);
 
-        row.AddChild(info);
-        row.AddChild(install);
-        row.AddChild(openFolder);
-        row.AddChild(remove);
-        _flow.AddChild(row);
+            rowWidget.AddChild(install);
+            rowWidget.AddChild(openFolder);
+            rowWidget.AddChild(remove);
+        }
+
+        _flow.AddChild(rowWidget);
     }
 
     private async void StartLibraryInstall(LibraryAsset asset, string projectPath, Label rowStatus)
@@ -865,10 +947,10 @@ public partial class AssetLib : PanelContainer
             UpdateInstallStatus(rowStatus, result.Success
                 ? $"Installed {result.InstalledFiles.Count} files into {projectPath}."
                 : result.Message);
-            if (result.Success && _tabBar.CurrentTab == 3)
+            if (result.Success && _tabBar.CurrentTab == 2)
             {
                 ClearFlow();
-                ShowManageTab();
+                ShowAssetsTab(_search.Text.Trim());
             }
         });
     }
@@ -881,58 +963,6 @@ public partial class AssetLib : PanelContainer
             $"The cached folder will be deleted:\n{asset.LibraryPath}\n\n" +
             "Projects that already installed this asset are not affected.";
         _libraryRemoveDialog.PopupCentered();
-    }
-
-    #endregion
-
-    #region Manage tab
-
-    private void ShowManageTab()
-    {
-        var db = MainWindow.GetInstance()?.Context;
-        if (db == null)
-        {
-            SetStatus("The database is not ready yet.");
-            return;
-        }
-
-        var records = db.InstalledStoreAssets
-            .OrderByDescending(r => r.InstalledAt)
-            .ToList();
-        if (records.Count == 0)
-        {
-            SetStatus("No store assets installed yet.");
-            return;
-        }
-
-        _status.Visible = false;
-        foreach (var record in records)
-            AddManageRow(record);
-    }
-
-    private void AddManageRow(InstalledStoreAsset record)
-    {
-        var row = new HBoxContainer();
-        row.AddThemeConstantOverride("separation", 12);
-        row.CustomMinimumSize = new Vector2(0, 64);
-
-        var info = new VBoxContainer();
-        info.AddThemeConstantOverride("separation", 2);
-        info.SizeFlagsVertical = Control.SizeFlags.ExpandFill;
-
-        var name = StoreClient.TryGetCachedDisplayName(record.Publisher, record.Slug) ?? record.Key;
-        var kind = record.Type == 1 ? "Template" : "Addon";
-        var source = record.Source == 1 ? "from library" : "downloaded";
-        info.AddChild(new Label { Text = $"{name}  ({kind} {record.ReleaseVersion})" });
-        info.AddChild(new Label { Text = $"Installed {record.InstalledAt.ToLocalTime():yyyy-MM-dd HH:mm} · {source}" });
-        info.AddChild(new Label { Text = Elide(record.ProjectPath, 60), TooltipText = record.ProjectPath });
-
-        var uninstall = new Button { Text = "Uninstall", SizeFlagsVertical = Control.SizeFlags.ShrinkCenter };
-        uninstall.Pressed += () => ConfirmUninstall(record, name);
-
-        row.AddChild(info);
-        row.AddChild(uninstall);
-        _flow.AddChild(row);
     }
 
     private void BuildConfirmDialog()
@@ -957,7 +987,7 @@ public partial class AssetLib : PanelContainer
                 GD.PrintErr($"Uninstall failed: {ex}");
             }
             ClearFlow();
-            ShowManageTab();
+            ShowAssetsTab(_search.Text.Trim());
         };
         _confirmDialog.Canceled += () => _pendingUninstall = null;
     }
@@ -973,6 +1003,15 @@ public partial class AssetLib : PanelContainer
 
     private static string Elide(string text, int maxLength) =>
         string.IsNullOrEmpty(text) || text.Length <= maxLength ? text : text[..(maxLength - 1)] + "...";
+
+    private static string GetProjectDisplayName(string projectPath)
+    {
+        if (string.IsNullOrWhiteSpace(projectPath)) return "Project";
+        var trimmed = projectPath.TrimEnd('\\', '/');
+        var index = Math.Max(trimmed.LastIndexOf('\\'), trimmed.LastIndexOf('/'));
+        var name = index >= 0 ? trimmed[(index + 1)..] : trimmed;
+        return string.IsNullOrEmpty(name) ? projectPath : name;
+    }
 
     #endregion
 
