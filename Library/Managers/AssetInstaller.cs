@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Godot;
@@ -34,7 +35,7 @@ public class AssetInstaller
 
     public static string GetZipPath(string fileTag, string version)
     {
-        var safeVersion = string.Join("_", version.Split(Path.GetInvalidFileNameChars(), StringSplitOptions.RemoveEmptyEntries));
+        var safeVersion = SanitizeForFileName(version);
         return Path.Join(ZipCachePath, $"{fileTag}--{safeVersion}.zip");
     }
 
@@ -159,6 +160,311 @@ public class AssetInstaller
         db.InstalledStoreAssets.Remove(record);
         db.SaveChanges();
     }
+
+    #region Plugin library
+
+    /// <summary>Root folder that holds extracted library assets of the given type.</summary>
+    public static string LibraryRoot(bool isTemplate) =>
+        isTemplate ? GlobalSettings.TemplateLibraryPath : GlobalSettings.AssetLibraryPath;
+
+    /// <summary>Directory a library asset is extracted into: {root}/{fileTag}/{version}.</summary>
+    public static string GetLibraryDir(bool isTemplate, string fileTag, string version)
+    {
+        var safeVersion = SanitizeForFileName(string.IsNullOrWhiteSpace(version) ? "local" : version);
+        return Path.Join(LibraryRoot(isTemplate), fileTag, safeVersion);
+    }
+
+    private static string SanitizeForFileName(string value) =>
+        string.Join("_", value.Split(Path.GetInvalidFileNameChars(), StringSplitOptions.RemoveEmptyEntries));
+
+    /// <summary>
+    /// Downloads the release if it is not cached yet, extracts it into the library and
+    /// records it, so the asset can be installed into projects later without
+    /// re-downloading. Throws on failure; callers should surface the message.
+    /// </summary>
+    public async Task<LibraryAsset> AddToLibraryAsync(
+        AppContext db,
+        StoreAssetDetail asset,
+        StoreRelease release,
+        IProgress<double>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        var isTemplate = asset.AssetType == StoreAssetType.Template;
+        var zipPath = await EnsureZipAsync(asset, release, cancellationToken);
+        var libraryDir = GetLibraryDir(isTemplate, asset.FileTag, release.Version);
+
+        // Re-extract only when the library copy is missing or empty, so re-adding the
+        // same version is cheap and keeps any files the user may have inspected.
+        if (!Directory.Exists(libraryDir) || !Directory.EnumerateFileSystemEntries(libraryDir).Any())
+        {
+            Directory.CreateDirectory(libraryDir);
+            await ExtractAndInstallAsync(zipPath, libraryDir, overwriteExisting: true, progress, cancellationToken);
+            if (!isTemplate) NormalizeAddonLayout(libraryDir, asset.Slug);
+        }
+
+        var existing = db.LibraryAssets
+            .FirstOrDefault(x => x.Publisher == asset.Publisher.Slug && x.Slug == asset.Slug && x.Version == release.Version);
+        if (existing != null) db.LibraryAssets.Remove(existing);
+
+        var record = new LibraryAsset
+        {
+            Publisher = asset.Publisher.Slug,
+            Slug = asset.Slug,
+            Type = asset.Type,
+            Name = asset.Name,
+            Description = asset.Description,
+            Version = release.Version,
+            LibraryPath = libraryDir,
+            ZipPath = zipPath,
+            Thumbnail = asset.Thumbnail,
+            StoreUrl = asset.StoreUrl,
+            SizeBytes = DirectorySizeBytes(libraryDir),
+            IsLocal = false,
+            AddedAt = DateTime.UtcNow
+        };
+        db.LibraryAssets.Add(record);
+        db.SaveChanges();
+        return record;
+    }
+
+    /// <summary>
+    /// Installs a library asset into a project by copying the extracted library folder.
+    /// Nothing is downloaded: the library copy is the source. Addons merge into an
+    /// existing project; templates require an empty or new destination folder.
+    /// </summary>
+    public async Task<InstallResult> InstallFromLibraryAsync(
+        AppContext db,
+        LibraryAsset libraryAsset,
+        string projectPath,
+        IProgress<double>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        var projectDir = NormalizeDir(projectPath);
+        var isTemplate = libraryAsset.IsTemplate;
+
+        if (isTemplate)
+        {
+            if (File.Exists(Path.Join(projectDir, "project.godot")))
+                return InstallResult.Fail("The destination already contains a Godot project (project.godot).");
+            if (Directory.Exists(projectDir) && Directory.EnumerateFileSystemEntries(projectDir).Any())
+                return InstallResult.Fail("The destination directory is not empty.");
+        }
+        else if (!File.Exists(Path.Join(projectDir, "project.godot")))
+        {
+            return InstallResult.Fail("The target directory is not a Godot project (project.godot not found).");
+        }
+
+        if (!Directory.Exists(libraryAsset.LibraryPath))
+            return InstallResult.Fail("The library copy is missing. Re-add the asset to the library.");
+
+        try
+        {
+            Directory.CreateDirectory(projectDir);
+            var files = await CopyDirectoryAsync(libraryAsset.LibraryPath, projectDir, skipImportFiles: false, progress, cancellationToken);
+            RecordLibraryInstall(db, libraryAsset, projectDir, files);
+            return InstallResult.Ok(files);
+        }
+        catch (OperationCanceledException)
+        {
+            return InstallResult.Fail("Installation cancelled.");
+        }
+        catch (Exception ex)
+        {
+            GD.PrintErr($"Failed to install library asset {libraryAsset.FileTag}: {ex}");
+            return InstallResult.Fail($"Installation failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Imports a local zip archive or folder into the library. The asset type is
+    /// detected from its contents: a project.godot marks a template, a plugin.cfg
+    /// marks an addon, and anything else defaults to an addon. Throws on failure.
+    /// </summary>
+    public async Task<LibraryAsset> ImportLocalAsync(
+        AppContext db,
+        string sourcePath,
+        IProgress<double>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        var full = NormalizeDir(sourcePath);
+        if (!Directory.Exists(full) && !File.Exists(full))
+            throw new InvalidOperationException("The selected path does not exist.");
+
+        var isZip = File.Exists(full) && full.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
+        var isDirectory = Directory.Exists(full);
+        var isTemplate = DetectIsTemplate(full, isZip);
+
+        var baseName = isDirectory
+            ? new DirectoryInfo(full).Name
+            : Path.GetFileNameWithoutExtension(full);
+        baseName = SanitizeForFileName(baseName);
+        if (string.IsNullOrEmpty(baseName)) baseName = "import";
+
+        const string publisher = "local";
+        const string version = "local";
+        var libraryDir = GetLibraryDir(isTemplate, $"{publisher}--{baseName}", version);
+
+        // Start from a clean folder so repeated imports of the same name replace it.
+        if (Directory.Exists(libraryDir)) Directory.Delete(libraryDir, true);
+        Directory.CreateDirectory(libraryDir);
+
+        if (isZip)
+        {
+            await ExtractAndInstallAsync(full, libraryDir, overwriteExisting: true, progress, cancellationToken);
+        }
+        else
+        {
+            // Directory imports skip .import files, matching the old manager.
+            await CopyDirectoryAsync(full, libraryDir, skipImportFiles: true, progress, cancellationToken);
+        }
+
+        if (!isTemplate) NormalizeAddonLayout(libraryDir, baseName);
+
+        var existing = db.LibraryAssets
+            .FirstOrDefault(x => x.Publisher == publisher && x.Slug == baseName && x.Version == version);
+        if (existing != null) db.LibraryAssets.Remove(existing);
+
+        var record = new LibraryAsset
+        {
+            Publisher = publisher,
+            Slug = baseName,
+            Type = isTemplate ? 1 : 0,
+            Name = baseName,
+            Description = isTemplate ? "Imported template" : "Imported addon",
+            Version = version,
+            LibraryPath = libraryDir,
+            ZipPath = isZip ? full : "",
+            SizeBytes = DirectorySizeBytes(libraryDir),
+            IsLocal = true,
+            LocalSourcePath = full,
+            AddedAt = DateTime.UtcNow
+        };
+        db.LibraryAssets.Add(record);
+        db.SaveChanges();
+        return record;
+    }
+
+    /// <summary>
+    /// Removes a library entry and deletes its extracted folder. Per-project installs
+    /// (InstalledStoreAsset records) are deliberately left untouched.
+    /// </summary>
+    public static void RemoveFromLibrary(AppContext db, LibraryAsset libraryAsset)
+    {
+        try
+        {
+            if (Directory.Exists(libraryAsset.LibraryPath))
+                Directory.Delete(libraryAsset.LibraryPath, true);
+
+            // Prune the now-empty per-asset folder left behind.
+            var parent = Path.GetDirectoryName(libraryAsset.LibraryPath);
+            if (parent != null && Directory.Exists(parent) && !Directory.EnumerateFileSystemEntries(parent).Any())
+                Directory.Delete(parent);
+        }
+        catch (Exception ex)
+        {
+            GD.PrintErr($"Could not delete library folder {libraryAsset.LibraryPath}: {ex.Message}");
+        }
+
+        db.LibraryAssets.Remove(libraryAsset);
+        db.SaveChanges();
+    }
+
+    /// <summary>
+    /// When the extracted folder is a bare addon root (plugin.cfg at the top level with
+    /// no addons/ tree), move everything under addons/&lt;name&gt;/ so project installs
+    /// land at the conventional location. The name is detected from res://addons/...
+    /// references in scripts when possible, matching the old manager's behaviour.
+    /// Only ever call this on a freshly extracted library/import folder, never on a
+    /// project directory (it would sweep unrelated project files into addons/).
+    /// </summary>
+    private static void NormalizeAddonLayout(string libraryDir, string fallbackName)
+    {
+        var hasPluginCfg = File.Exists(Path.Join(libraryDir, "plugin.cfg"));
+        var hasAddonsTree = Directory.Exists(Path.Join(libraryDir, "addons"));
+        if (!hasPluginCfg || hasAddonsTree) return;
+
+        var folderName = DetectAddonFolderName(libraryDir) ?? fallbackName;
+        folderName = SanitizeForFileName(folderName);
+        if (string.IsNullOrEmpty(folderName)) folderName = "addon";
+
+        var addonDir = Path.Join(libraryDir, "addons", folderName);
+        Directory.CreateDirectory(addonDir);
+        foreach (var entry in Directory.EnumerateFileSystemEntries(libraryDir).ToList())
+        {
+            var name = Path.GetFileName(entry);
+            if (string.Equals(name, "addons", StringComparison.OrdinalIgnoreCase)) continue;
+            var target = Path.Join(addonDir, name);
+            if (Directory.Exists(entry)) Directory.Move(entry, target);
+            else File.Move(entry, target);
+        }
+    }
+
+    /// <summary>Finds the addon folder name most often referenced as res://addons/&lt;name&gt;/ in scripts.</summary>
+    private static string? DetectAddonFolderName(string libraryDir)
+    {
+        var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var scripts = Directory.EnumerateFiles(libraryDir, "*.gd", SearchOption.AllDirectories)
+            .Concat(Directory.EnumerateFiles(libraryDir, "*.cs", SearchOption.AllDirectories));
+        foreach (var file in scripts)
+        {
+            try
+            {
+                var text = File.ReadAllText(file);
+                foreach (Match match in Regex.Matches(text, @"res://addons/([\w\-\s.]+)/"))
+                {
+                    var name = match.Groups[1].Value;
+                    counts[name] = counts.GetValueOrDefault(name) + 1;
+                }
+            }
+            catch (Exception)
+            {
+                // Binary or unreadable script: skip.
+            }
+        }
+
+        if (counts.Count == 0) return null;
+        return counts.OrderByDescending(kv => kv.Value).First().Key;
+    }
+
+    /// <summary>Returns true when the path looks like a project template rather than an addon.</summary>
+    private static bool DetectIsTemplate(string path, bool isZip)
+    {
+        List<string> relativePaths;
+        if (isZip)
+        {
+            using var archive = ZipFile.OpenRead(path);
+            relativePaths = archive.Entries
+                .Where(e => !string.IsNullOrEmpty(e.Name))
+                .Select(e => e.FullName.Replace('\\', '/'))
+                .ToList();
+        }
+        else
+        {
+            relativePaths = Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories)
+                .Select(f => Path.GetRelativePath(path, f).Replace('\\', '/'))
+                .ToList();
+        }
+
+        if (relativePaths.Any(p => p == "project.godot" || p.EndsWith("/project.godot"))) return true;
+        if (relativePaths.Any(p => p == "plugin.cfg" || p.EndsWith("/plugin.cfg"))) return false;
+        return false; // Unknown structure: treat as an addon (the common case).
+    }
+
+    private static long DirectorySizeBytes(string path)
+    {
+        if (!Directory.Exists(path)) return 0;
+        try
+        {
+            return Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories)
+                .Sum(f => new FileInfo(f).Length);
+        }
+        catch (Exception)
+        {
+            return 0;
+        }
+    }
+
+    #endregion
 
     #region Installation internals
 
@@ -347,6 +653,86 @@ public class AssetInstaller
             Files = files
         });
         db.SaveChanges();
+    }
+
+    /// <summary>Records a per-project install that was copied from the plugin library,
+    /// so uninstall removes exactly the copied files like any store install.</summary>
+    private static void RecordLibraryInstall(AppContext db, LibraryAsset libraryAsset, string projectDir, List<string> files)
+    {
+        var existing = db.InstalledStoreAssets
+            .FirstOrDefault(x => x.Publisher == libraryAsset.Publisher && x.Slug == libraryAsset.Slug && x.ProjectPath == projectDir);
+        if (existing != null) db.InstalledStoreAssets.Remove(existing);
+
+        db.InstalledStoreAssets.Add(new InstalledStoreAsset
+        {
+            Publisher = libraryAsset.Publisher,
+            Slug = libraryAsset.Slug,
+            Type = libraryAsset.Type,
+            ProjectPath = projectDir,
+            ReleaseVersion = libraryAsset.Version,
+            InstallRoot = projectDir,
+            InstalledAt = DateTime.UtcNow,
+            Files = files
+        });
+        db.SaveChanges();
+    }
+
+    /// <summary>
+    /// Recursively copies a folder, validating every destination path. Returns the
+    /// relative paths (with "/" separators) of all copied files. Empty source folders
+    /// are recreated; when skipImportFiles is set, *.import files are left behind
+    /// (used for directory imports, matching the old manager).
+    /// </summary>
+    private static async Task<List<string>> CopyDirectoryAsync(
+        string sourceRoot,
+        string destinationRoot,
+        bool skipImportFiles,
+        IProgress<double>? progress,
+        CancellationToken cancellationToken)
+    {
+        if (!Directory.Exists(sourceRoot))
+            throw new DirectoryNotFoundException($"Source folder does not exist: {sourceRoot}");
+
+        // Recreate the directory structure first, including empty folders.
+        foreach (var dir in Directory.EnumerateDirectories(sourceRoot, "*", SearchOption.AllDirectories))
+        {
+            var dirRelative = Path.GetRelativePath(sourceRoot, dir);
+            var dirTarget = ResolveUnder(destinationRoot, dirRelative);
+            if (dirTarget == null)
+                throw new InvalidDataException($"Source folder contains an unsafe path: {dirRelative}");
+            if (!Directory.Exists(dirTarget)) Directory.CreateDirectory(dirTarget);
+        }
+
+        var files = Directory.EnumerateFiles(sourceRoot, "*", SearchOption.AllDirectories)
+            .Where(f => !skipImportFiles || !f.EndsWith(".import", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        var totalBytes = Math.Max(1, files.Sum(f => new FileInfo(f).Length));
+        var doneBytes = 0L;
+        var relativePaths = new List<string>();
+
+        foreach (var file in files)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var nativeRelative = Path.GetRelativePath(sourceRoot, file);
+            var target = ResolveUnder(destinationRoot, nativeRelative);
+            if (target == null)
+                throw new InvalidDataException($"Source folder contains an unsafe path: {nativeRelative}");
+
+            var dir = Path.GetDirectoryName(target);
+            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+
+            await using var sourceStream = new FileStream(file, FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.Read);
+            await using var targetStream = new FileStream(target, FileMode.Create, System.IO.FileAccess.Write);
+            await sourceStream.CopyToAsync(targetStream, 81920, cancellationToken);
+
+            doneBytes += new FileInfo(file).Length;
+            progress?.Report((double)doneBytes / totalBytes);
+            relativePaths.Add(nativeRelative.Replace('\\', '/'));
+        }
+
+        return relativePaths;
     }
 
     private static string NormalizeDir(string path) => Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);

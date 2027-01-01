@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Data;
 using System.Linq;
@@ -17,6 +18,7 @@ public class AppContext : DbContext
     public virtual DbSet<EngineRelease> EngineReleases { get; set; }
     public virtual DbSet<Template> Templates { get; set; }
     public virtual DbSet<InstalledStoreAsset> InstalledStoreAssets { get; set; }
+    public virtual DbSet<LibraryAsset> LibraryAssets { get; set; }
 
     private string _path;
 
@@ -66,11 +68,46 @@ public class AppContext : DbContext
                     "ALTER TABLE \"EngineVersions\" ADD COLUMN \"IsDefault\" INTEGER NOT NULL DEFAULT 0;");
                 GD.Print("Migrated EngineVersions: added IsDefault column.");
             }
+
+            // The plugin/template library is a newer concept than the per-project
+            // install records, so older databases have no LibraryAssets table yet.
+            if (!TableExists(connection, "LibraryAssets"))
+            {
+                context.Database.ExecuteSqlRaw(
+                    "CREATE TABLE \"LibraryAssets\" (" +
+                    "\"Id\" INTEGER NOT NULL CONSTRAINT \"PK_LibraryAssets\" PRIMARY KEY AUTOINCREMENT, " +
+                    "\"Publisher\" TEXT NULL, " +
+                    "\"Slug\" TEXT NULL, " +
+                    "\"Type\" INTEGER NOT NULL, " +
+                    "\"Name\" TEXT NULL, " +
+                    "\"Description\" TEXT NULL, " +
+                    "\"Version\" TEXT NULL, " +
+                    "\"LibraryPath\" TEXT NULL, " +
+                    "\"ZipPath\" TEXT NULL, " +
+                    "\"Thumbnail\" TEXT NULL, " +
+                    "\"StoreUrl\" TEXT NULL, " +
+                    "\"SizeBytes\" INTEGER NOT NULL, " +
+                    "\"IsLocal\" INTEGER NOT NULL, " +
+                    "\"LocalSourcePath\" TEXT NULL, " +
+                    "\"AddedAt\" TEXT NOT NULL);");
+                GD.Print("Migrated: created LibraryAssets table.");
+            }
         }
         finally
         {
             if (!wasOpen) connection.Close();
         }
+    }
+
+    private static bool TableExists(System.Data.Common.DbConnection connection, string table)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=@name;";
+        var parameter = command.CreateParameter();
+        parameter.ParameterName = "@name";
+        parameter.Value = table;
+        command.Parameters.Add(parameter);
+        return Convert.ToInt64(command.ExecuteScalar()) > 0;
     }
 
     private static bool ColumnExists(System.Data.Common.DbConnection connection, string table, string column)
