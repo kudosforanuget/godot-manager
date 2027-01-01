@@ -1,8 +1,7 @@
 using Godot;
 using System;
-using System.Collections.Generic;
+using System.Collections.Concurrent;
 using System.IO;
-using System.Linq;
 using System.Threading;
 using GodotManager.Library.Models.General;
 using GodotManager.Library.Network;
@@ -14,7 +13,13 @@ namespace GodotManager.Library.UI;
 public partial class ArticleCard : PanelContainer
 {
     private static Thread _mainThread;
-    private static List<ImageDownloader> _downloads = [];
+
+    // Downloads are shared across all cards through this registry, keyed by the
+    // target file path. The first card that misses a cached image starts the
+    // download and the rest attach to it, so the same file is never fetched (and
+    // moved into place) several times at once - those concurrent replaces used to
+    // race against the readers and throw IOExceptions.
+    private static readonly ConcurrentDictionary<string, ImageDownloader> _downloads = new();
     [Notify] public partial NewsItem NewsItem { get; set; }
     
     [Notify, Export] public partial string CardTitle { get; set; }
@@ -111,25 +116,7 @@ public partial class ArticleCard : PanelContainer
             }
             else
             {
-                if (_downloads.Any(x => x.Tag == fileName))
-                {
-                    var dld = _downloads.First(x => x.Tag == fileName);
-                    dld.DownloadCompleted += (_, filePath) =>
-                    {
-                        _downloads.Remove(dld);
-                        LoadImage(filePath);
-                    };
-                }
-                else
-                {
-                    var dld = new ImageDownloader(uri, fileName, fileName);
-                    dld.DownloadCompleted += (_, filePath) =>
-                    {
-                        _downloads.Remove(dld);
-                        LoadImage(filePath);
-                    };
-                    dld.DownloadImage();
-                }
+                EnsureImageDownload(uri, fileName, LoadImage);
             }
         }
         else
@@ -145,26 +132,29 @@ public partial class ArticleCard : PanelContainer
         }
         else
         {
-            if (_downloads.Any(x => x.Tag == aiFileName))
-            {
-                var dld = _downloads.First(x => x.Tag == aiFileName);
-                dld.DownloadCompleted += (_, filePath) =>
-                {
-                    _downloads.Remove(dld);
-                    LoadAvatarImage(filePath);
-                };
-            }
-            else
-            {
-                var aidld = new ImageDownloader(aiuri, aiFileName, aiFileName);
-                aidld.DownloadCompleted += (_, filePath) =>
-                {
-                    _downloads.Remove(aidld);
-                    LoadAvatarImage(filePath);
-                };
-                aidld.DownloadImage();
-            }
+            EnsureImageDownload(aiuri, aiFileName, LoadAvatarImage);
         }
+    }
+
+    private static void EnsureImageDownload(Uri uri, string target, Action<string> onLoad)
+    {
+        if (_downloads.TryGetValue(target, out var existing))
+        {
+            existing.DownloadCompleted += (_, filePath) => onLoad(filePath);
+            return;
+        }
+
+        var download = new ImageDownloader(uri, target, target);
+        _downloads[target] = download;
+        download.DownloadCompleted += (sender, filePath) =>
+        {
+            _downloads.TryRemove(target, out _);
+            onLoad(filePath);
+        };
+        // Drop the registry entry on failure so a later card can retry the download
+        // instead of attaching to an event that will never fire.
+        download.DownloadFailed += (sender, args) => _downloads.TryRemove(target, out _);
+        download.DownloadImage();
     }
 
     private async void LoadImage(string path)

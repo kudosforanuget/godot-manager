@@ -20,11 +20,21 @@ public static class ImageUtils
         var fullPath = ProjectSettings.GlobalizePath(path);
         if (fullPath == null) return null;
 
-        using var inStream = new FileStream(fullPath, FileMode.Open);
         using var mem = new MemoryStream();
         using var gifmem = new MemoryStream();
         using var newmem = new MemoryStream();
-        await inStream.CopyToAsync(mem);
+        try
+        {
+            await CopyFileWithRetryAsync(fullPath, mem);
+        }
+        catch (IOException)
+        {
+            // The cached file is being replaced by a concurrent download and stayed
+            // busy through all retries; skip this image instead of spamming the log
+            // with a stack trace per card.
+            GD.PushWarning($"Could not read image '{fullPath}': the file is busy.");
+            return null;
+        }
         mem.Seek(0, SeekOrigin.Begin);
 
         try
@@ -79,6 +89,29 @@ public static class ImageUtils
         catch (Exception)
         {
             return null;
+        }
+    }
+
+    // Cached images can be replaced in place while several cards read them at the
+    // same time. Open with permissive sharing so the read does not conflict with
+    // concurrent writers, and retry transient IO conflicts instead of failing.
+    private static async Task CopyFileWithRetryAsync(string path, MemoryStream target)
+    {
+        const int maxAttempts = 4;
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                using var inStream = new FileStream(path, FileMode.Open, System.IO.FileAccess.Read,
+                    FileShare.ReadWrite | FileShare.Delete);
+                await inStream.CopyToAsync(target);
+                return;
+            }
+            catch (IOException) when (attempt < maxAttempts)
+            {
+                target.SetLength(0);
+                await Task.Delay(100 * attempt);
+            }
         }
     }
 }
