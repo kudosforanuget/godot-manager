@@ -7,16 +7,31 @@ using System.Threading.Tasks;
 using Godot;
 using GodotManager;
 using GodotManager.Library.Database;
+using GodotManager.Library.Managers;
 using GodotManager.Library.Network;
 using GodotManager.Library.Network.Store;
 using GodotManager.Library.Util;
 using Microsoft.EntityFrameworkCore;
 using AppContext = GodotManager.Library.Database.AppContext;
+using EngineVersionModel = GodotManager.Library.Models.EngineVersion;
+using LibraryAssetModel = GodotManager.Library.Models.LibraryAsset;
+using ProjectFileModel = GodotManager.Library.Models.ProjectFile;
 using Timer = Godot.Timer;
 
 [SceneTree(root: "Nodes")]
 public partial class NewProject : PanelContainer
 {
+    /// <summary>
+    /// Emitted after a project has been created from a store or library template,
+    /// so the Projects section can refresh its list. Custom classes cannot travel
+    /// through Godot signals, so listeners re-query the database.
+    /// </summary>
+    [Signal]
+    public delegate void ProjectCreatedEventHandler();
+
+    /// <summary>Sentinel category that lists locally available library templates.</summary>
+    private const string LibraryCategory = "__library__";
+
     private AppContext _appContext;
     private Timer _searchTimer = null!;
     private CancellationTokenSource? _searchCts;
@@ -27,6 +42,9 @@ public partial class NewProject : PanelContainer
     private long _totalCount;
     private readonly List<ImageDownloader> _imageDownloads = [];
     private Button? _showMoreButton;
+    private readonly List<EngineVersionModel> _engineModels = [];
+    private StoreAsset? _selectedStoreHit;
+    private LibraryAssetModel? _selectedLibraryTemplate;
 
     public override partial void _Ready();
 
@@ -48,6 +66,9 @@ public partial class NewProject : PanelContainer
             .Where(e => e.Release != null)
             .OrderByDescending(e => e.Release.Version)
             .ToList();
+        // Kept next to the OptionButton so the creation flow can map the
+        // selection back to a model (and its SemanticVersion) later.
+        _engineModels.AddRange(versions);
         for (var i = 0; i < versions.Count; i++)
         {
             EngineVersion.AddItem(versions[i].VersionTag, versions[i].Id);
@@ -58,6 +79,7 @@ public partial class NewProject : PanelContainer
 
         CloseButton.Pressed += QueueFree;
         Cancel.Pressed += QueueFree;
+        Next.Pressed += OnNextPressed;
 
         _searchTimer = new Timer { OneShot = true, WaitTime = 0.4 };
         AddChild(_searchTimer);
@@ -67,6 +89,7 @@ public partial class NewProject : PanelContainer
         CoreTemplates.Pressed += () => SetCategory("core");
         Samples.Pressed += () => SetCategory("sample");
         Learn.Pressed += () => SetCategory("learn");
+        Library.Pressed += () => SetCategory(LibraryCategory);
 
         Search.TextChanged += _ => _searchTimer.Start();
         Search.TextSubmitted += _ =>
@@ -126,6 +149,30 @@ public partial class NewProject : PanelContainer
         var ct = cts.Token;
         var generation = ++_searchGeneration;
         page = Math.Max(1, page);
+
+        // A fresh first page replaces the whole visible list, so any previous
+        // template selection no longer applies.
+        if (page == 1)
+        {
+            _selectedStoreHit = null;
+            _selectedLibraryTemplate = null;
+            TemplateShot.Texture = null;
+            TemplateDesc.Text = "Select a template to see its description.";
+        }
+
+        if (_categoryQuery == LibraryCategory)
+        {
+            // The library is local: no network round trip, just filter what has
+            // been downloaded. Everything is shown at once, so there is no paging.
+            var filter = Search.Text.Trim();
+            Callable.From(() =>
+            {
+                if (!IsNodeUsable()) return;
+                RenderLibraryTemplates(filter);
+            }).CallDeferred();
+            return;
+        }
+
         var query = CurrentQuery();
 
         _ = Task.Run(async () =>
@@ -220,6 +267,50 @@ public partial class NewProject : PanelContainer
         TemplateList.AddChild(row);
     }
 
+    private void RenderLibraryTemplates(string filter)
+    {
+        _currentPage = 1;
+        _totalCount = 0; // The local list is shown without paging.
+        ClearTemplateList();
+
+        var matches = _appContext.LibraryAssets
+            .ToList()
+            .Where(a => a.IsTemplate)
+            .Where(a => string.IsNullOrWhiteSpace(filter) ||
+                a.Name.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+                a.Description.Contains(filter, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(a => a.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        if (matches.Count == 0)
+        {
+            TemplateList.AddChild(new Label
+            {
+                Text = _appContext.LibraryAssets.Any(a => a.IsTemplate)
+                    ? "No library templates match the search."
+                    : "No library templates yet. Add one from the store details dialog, or import a .zip/folder in AssetLib > Library."
+            });
+            UpdateShowMoreButton();
+            return;
+        }
+
+        foreach (var template in matches)
+            AddLibraryRow(template);
+        UpdateShowMoreButton();
+    }
+
+    private void AddLibraryRow(LibraryAssetModel template)
+    {
+        var row = new Button
+        {
+            Text = template.Name,
+            Alignment = HorizontalAlignment.Left,
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
+        };
+        row.Pressed += () => ShowLibraryTemplateDetails(template);
+        TemplateList.AddChild(row);
+    }
+
     #endregion
 
     #region Details
@@ -227,6 +318,8 @@ public partial class NewProject : PanelContainer
     private async void ShowTemplateDetails(StoreAsset asset)
     {
         var generation = ++_detailGeneration;
+        _selectedStoreHit = asset;
+        _selectedLibraryTemplate = null;
         TemplateShot.Texture = null;
         TemplateDesc.Text = "Loading...";
         LoadTemplateShot(asset);
@@ -250,18 +343,36 @@ public partial class NewProject : PanelContainer
         }
     }
 
+    private void ShowLibraryTemplateDetails(LibraryAssetModel template)
+    {
+        _detailGeneration++; // Invalidate any in-flight store detail load.
+        _selectedLibraryTemplate = template;
+        _selectedStoreHit = null;
+        TemplateShot.Texture = null;
+
+        var version = string.IsNullOrWhiteSpace(template.Version) ? "" : $" ({template.Version})";
+        var source = template.Publisher == "local" ? "imported from disk" : $"by {template.Publisher}";
+        TemplateDesc.Text =
+            $"[b]{template.Name}[/b] {source}{version}\n\n" +
+            (string.IsNullOrWhiteSpace(template.Description) ? "No description provided." : template.Description);
+
+        LoadShot(template.Thumbnail, template.FileTag);
+    }
+
     private bool IsNodeUsable() => GodotObject.IsInstanceValid(this) && !IsQueuedForDeletion();
 
-    private void LoadTemplateShot(StoreAsset asset)
+    private void LoadTemplateShot(StoreAsset asset) => LoadShot(asset.Thumbnail, asset.FileTag);
+
+    private void LoadShot(string thumbnail, string fileTag)
     {
-        if (string.IsNullOrWhiteSpace(asset.Thumbnail) ||
-            !Uri.TryCreate(asset.Thumbnail, UriKind.Absolute, out var uri) ||
+        if (string.IsNullOrWhiteSpace(thumbnail) ||
+            !Uri.TryCreate(thumbnail, UriKind.Absolute, out var uri) ||
             !uri.Scheme.StartsWith("http"))
             return;
 
-        var fileName = asset.Thumbnail.GetFile();
+        var fileName = thumbnail.GetFile();
         if (string.IsNullOrEmpty(fileName)) fileName = "thumbnail";
-        var target = GlobalSettings.StoreImageCachePath.PathJoin($"{asset.FileTag}--{fileName}");
+        var target = GlobalSettings.StoreImageCachePath.PathJoin($"{fileTag}--{fileName}");
 
         if (File.Exists(target))
         {
@@ -298,6 +409,220 @@ public partial class NewProject : PanelContainer
             if (texture != null && IsNodeUsable())
                 TemplateShot.Texture = texture;
         }).CallDeferred();
+    }
+
+    #endregion
+
+    #region Creation
+
+    private void OnNextPressed()
+    {
+        if (IsLibraryMode)
+        {
+            if (_selectedLibraryTemplate == null)
+            {
+                OS.Alert("Select a template from the library first.", "No Template Selected");
+                return;
+            }
+        }
+        else if (_selectedStoreHit == null)
+        {
+            OS.Alert("Select a template first.", "No Template Selected");
+            return;
+        }
+
+        BuildCreateDialog();
+    }
+
+    private bool IsLibraryMode => _categoryQuery == LibraryCategory;
+
+    private void BuildCreateDialog()
+    {
+        var templateName = IsLibraryMode ? _selectedLibraryTemplate!.Name : _selectedStoreHit!.Name;
+
+        var win = new Window
+        {
+            Title = "Create Project",
+            Size = new Vector2I(540, 300),
+            MinSize = new Vector2I(460, 260)
+        };
+        AddChild(win);
+        win.CloseRequested += () => win.QueueFree();
+
+        var margin = new MarginContainer();
+        win.AddChild(margin);
+        margin.SetAnchorsPreset(Control.LayoutPreset.FullRect);
+        margin.AddThemeConstantOverride("margin_left", 20);
+        margin.AddThemeConstantOverride("margin_right", 20);
+        margin.AddThemeConstantOverride("margin_top", 16);
+        margin.AddThemeConstantOverride("margin_bottom", 16);
+
+        var vbox = new VBoxContainer();
+        margin.AddChild(vbox);
+        vbox.AddThemeConstantOverride("separation", 10);
+
+        vbox.AddChild(new Label { Text = $"Create a new project from \"{templateName}\"." });
+
+        vbox.AddChild(new Label { Text = "Project name:" });
+        var nameEdit = new LineEdit { Text = templateName };
+        vbox.AddChild(nameEdit);
+
+        vbox.AddChild(new Label { Text = "Project location:" });
+        var locationRow = new HBoxContainer();
+        locationRow.AddThemeConstantOverride("separation", 8);
+        var dirEdit = new LineEdit
+        {
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            PlaceholderText = "Folder that will contain the project (defaults to your home folder)"
+        };
+        locationRow.AddChild(dirEdit);
+        var browseButton = new Button { Text = "Browse..." };
+        locationRow.AddChild(browseButton);
+        vbox.AddChild(locationRow);
+
+        var statusLabel = new Label { AutowrapMode = TextServer.AutowrapMode.Word };
+        vbox.AddChild(statusLabel);
+
+        var buttonRow = new HBoxContainer();
+        buttonRow.AddThemeConstantOverride("separation", 8);
+        var createButton = new Button { Text = "Create Project" };
+        var cancelButton = new Button { Text = "Cancel" };
+        buttonRow.AddChild(createButton);
+        buttonRow.AddChild(new Control { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill });
+        buttonRow.AddChild(cancelButton);
+        vbox.AddChild(buttonRow);
+
+        cancelButton.Pressed += () => win.QueueFree();
+
+        // Godot 4 file dialogs cannot mix files and directories, so browsing
+        // for the parent folder uses a dedicated OpenDir dialog.
+        var dirPicker = new FileDialog
+        {
+            Access = FileDialog.AccessEnum.Filesystem,
+            FileMode = FileDialog.FileModeEnum.OpenDir
+        };
+        AddChild(dirPicker);
+        dirPicker.DirSelected += path => dirEdit.Text = path;
+        browseButton.Pressed += () =>
+        {
+            dirPicker.Title = "Choose the folder that will contain the new project";
+            dirPicker.PopupCentered(new Vector2I(760, 520));
+        };
+
+        createButton.Pressed += () => CreateProject(win, nameEdit, dirEdit, statusLabel, createButton);
+    }
+
+    private async void CreateProject(Window win, LineEdit nameEdit, LineEdit dirEdit, Label statusLabel, Button createButton)
+    {
+        var name = nameEdit.Text.Trim();
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            statusLabel.Text = "Enter a project name.";
+            return;
+        }
+        if (name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+        {
+            statusLabel.Text = "The project name contains invalid characters.";
+            return;
+        }
+
+        var parent = string.IsNullOrWhiteSpace(dirEdit.Text) ? DefaultProjectParent() : dirEdit.Text.Trim();
+        if (!Directory.Exists(parent))
+        {
+            statusLabel.Text = $"The folder \"{parent}\" does not exist.";
+            return;
+        }
+        var projectPath = Path.Join(parent, name);
+
+        // The engine picked in the New Project dialog decides which release is
+        // compatible; no selection means "no compatibility preference".
+        EngineVersionModel? engine = null;
+        if (EngineVersion.Selected >= 0 && EngineVersion.Selected < _engineModels.Count)
+        {
+            var id = (int)EngineVersion.GetItemId(EngineVersion.Selected);
+            engine = _engineModels.FirstOrDefault(e => e.Id == id);
+        }
+        var engineVersion = engine?.Release?.Version;
+
+        var libraryTemplate = IsLibraryMode ? _selectedLibraryTemplate : null;
+        var storeHit = libraryTemplate == null ? _selectedStoreHit : null;
+
+        createButton.Disabled = true;
+        statusLabel.Text = libraryTemplate == null ? "Downloading the template..." : "Copying the library template...";
+
+        AssetInstaller.InstallResult result;
+        try
+        {
+            // Awaited directly, like AssetLib's install flow: continuations of an
+            // async void handler resume on the UI thread, so the installer's
+            // database writes stay single-threaded.
+            result = await InstallChosenTemplateAsync(libraryTemplate, storeHit, projectPath, engineVersion);
+        }
+        catch (Exception ex)
+        {
+            GD.PrintErr($"Project creation failed: {ex}");
+            statusLabel.Text = $"Project creation failed: {ex.Message}";
+            createButton.Disabled = false;
+            return;
+        }
+
+        if (!result.Success)
+        {
+            statusLabel.Text = result.Message;
+            createButton.Disabled = false;
+            return;
+        }
+
+        try
+        {
+            _appContext.ProjectFiles.Add(new ProjectFileModel
+            {
+                Name = name,
+                Path = projectPath,
+                ProjectFilePath = Path.Join(projectPath, "project.godot"),
+                EngineVersion = engine
+            });
+            _appContext.SaveChanges();
+        }
+        catch (Exception ex)
+        {
+            GD.PrintErr($"Could not save the new project: {ex}");
+            statusLabel.Text = $"The project was created, but saving its record failed: {ex.Message}";
+            createButton.Disabled = false;
+            return;
+        }
+
+        statusLabel.Text = $"Created {name}.";
+        this.EmitSignalDeferred(SignalName.ProjectCreated);
+        win.QueueFree();
+        QueueFree();
+    }
+
+    private async Task<AssetInstaller.InstallResult> InstallChosenTemplateAsync(
+        LibraryAssetModel? libraryTemplate,
+        StoreAsset? storeHit,
+        string projectPath,
+        SemanticVersion? engineVersion)
+    {
+        var installer = new AssetInstaller();
+
+        if (libraryTemplate != null)
+            return await installer.InstallFromLibraryAsync(_appContext, libraryTemplate, projectPath);
+
+        var detail = await StoreClient.Instance.GetAssetAsync(storeHit!.Publisher.Slug, storeHit.Slug);
+        var releases = await StoreClient.Instance.GetReleasesAsync(storeHit.Publisher.Slug, storeHit.Slug);
+        var release = StoreClient.SelectBestRelease(releases, engineVersion);
+        if (release == null)
+            return AssetInstaller.InstallResult.Fail(
+                "No release of this template is compatible with the selected engine version.");
+        return await installer.InstallTemplateAsync(_appContext, detail, release, projectPath);
+    }
+
+    private static string DefaultProjectParent()
+    {
+        var home = OS.GetEnvironment("HOME");
+        if (string.IsNullOrWhiteSpace(home)) home = OS.GetEnvironment("USERPROFILE");
+        return string.IsNullOrWhiteSpace(home) ? "." : home;
     }
 
     #endregion

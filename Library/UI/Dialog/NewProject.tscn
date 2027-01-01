@@ -164,6 +164,15 @@ button_group = SubResource("ButtonGroup_onhml")
 text = "    Learn"
 alignment = 0
 
+[node name="Library" type="Button" parent="MarginContainer/VBoxContainer/MarginContainer/Main/ItemBar/MarginContainer/Items" unique_id=987654321]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"ItemButton"
+toggle_mode = true
+button_group = SubResource("ButtonGroup_onhml")
+text = "Library"
+alignment = 0
+
 [node name="Selector" type="VBoxContainer" parent="MarginContainer/VBoxContainer/MarginContainer/Main" unique_id=1350729277]
 layout_mode = 2
 
