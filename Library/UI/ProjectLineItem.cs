@@ -87,7 +87,7 @@ public partial class ProjectLineItem : PanelContainer
 
     private static void MakeClickTransparent(Node node)
     {
-        // Buttons keep consuming their own clicks (e.g. ProjectOptions).
+        // Buttons keep consuming their own clicks.
         if (node is not Button && node is not MenuButton && node is Control control)
             control.MouseFilter = Control.MouseFilterEnum.Ignore;
         foreach (Node child in node.GetChildren())

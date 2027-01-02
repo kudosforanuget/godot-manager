@@ -45,8 +45,15 @@ public partial class TrayIcon : Node
         Icon.GetImage().SavePng(tmpImg);
         _notifyIcon = NotifyIcon.Create(tmpImg, _menuItems);
 #else
+        // StatusIndicator only works while it lives inside the scene tree,
+        // and it resolves its Menu NodePath relative to itself. TrayIconMenu
+        // is a sibling of the indicator (both are children of this node), so
+        // the exported path only resolves via GetPathTo.
+        AddChild(_statusIndicator);
         _statusIndicator.Icon = Icon;
-        _statusIndicator.Menu = Menu;
+        var trayMenu = GetNodeOrNull<PopupMenu>(Menu);
+        if (trayMenu != null)
+            _statusIndicator.Menu = _statusIndicator.GetPathTo(trayMenu);
         _statusIndicator.Tooltip = Tooltip;
         _statusIndicator.Visible = Visible;
 #endif

@@ -11,8 +11,6 @@ public partial class MainWindow : Control
     private static MainWindow? _instance;
     public static MainWindow? GetInstance() => _instance;
 
-    private PopupMenu? _recentProjects = null;
-
     public AppContext Context { get; set; }
 
     [OnInstantiate]
@@ -53,18 +51,20 @@ public partial class MainWindow : Control
         tween.TweenProperty(Downloads, "visible", false, 0.0);
     }
 
-    public void HandleTrayMenu(long index)
+    public void HandleTrayMenu(long id)
     {
-        switch (index)
+        switch (id)
         {
             case 200:       // Show Window
+                GetWindow().GrabFocus();
                 break;
             case 201:       // About
+                OS.ShellOpen("https://godotengine.org");
                 break;
             case 202:       // Exit
                 GetTree().Quit();
                 break;
-            default:        // Load Project
+            default:        // Recent Projects submenu (not implemented yet)
                 break;
         }
     }

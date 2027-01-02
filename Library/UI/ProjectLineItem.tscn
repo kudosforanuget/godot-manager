@@ -142,14 +142,6 @@ unique_name_in_owner = true
 layout_mode = 2
 text = "󰐱 0"
 
-[node name="ProjectOptions" type="Button" parent="HBoxContainer/HBoxContainer" unique_id=502170218]
-unique_name_in_owner = true
-layout_mode = 2
-size_flags_horizontal = 4
-size_flags_vertical = 4
-text = ""
-flat = true
-
 [node name="Control2" type="Control" parent="HBoxContainer" unique_id=471142459]
 custom_minimum_size = Vector2(20, 0)
 layout_mode = 2
