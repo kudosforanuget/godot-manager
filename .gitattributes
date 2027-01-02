@@ -11,3 +11,11 @@
 *.csproj text
 *.sln text
 *.cs text
+
+# Godot rewrites .import files with LF line endings during reimport/export,
+# while core.autocrlf=true expects CRLF in the working tree - that mismatch
+# makes git report phantom modifications after every export (even with
+# eol=lf, git 2.56 still flags LF working copies). Mark .import files as
+# binary so git never touches their line endings; index and working tree
+# both stay LF, which is what Godot writes.
+*.import -text
