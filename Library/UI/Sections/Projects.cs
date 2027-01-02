@@ -85,12 +85,13 @@ public partial class Projects : PanelContainer
     }
 
     /// <summary>
-    /// Scans the configured folders for projects and refreshes the list when
-    /// anything new was found. Returns the number of newly registered
-    /// projects, or -1 when a scan is already running. Used by the settings
-    /// dialog ("Scan Directories Now") and by the startup auto-scan.
+    /// Scans folders for projects and refreshes the list when anything new
+    /// was found. Returns the number of newly registered projects, or -1 when
+    /// a scan is already running. <paramref name="directories"/> overrides the
+    /// configured scan dirs; used by the settings dialog ("Scan Directories
+    /// Now"), which scans its unsaved edit, and by the startup auto-scan.
     /// </summary>
-    public async Task<int> ScanNowAsync()
+    public async Task<int> ScanNowAsync(IEnumerable<string>? directories = null)
     {
         var db = MainWindow.GetInstance()?.Context;
         if (db == null || _scanning) return -1;
@@ -98,7 +99,7 @@ public partial class Projects : PanelContainer
         _scanning = true;
         try
         {
-            var added = await ProjectScanner.ScanDirectoriesAsync(db, GlobalSettings.ScanDirs);
+            var added = await ProjectScanner.ScanDirectoriesAsync(db, directories ?? GlobalSettings.ScanDirs);
             if (added > 0) Populate();
             return added;
         }

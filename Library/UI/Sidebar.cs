@@ -17,11 +17,7 @@ public partial class Sidebar : PanelContainer
         foreach (var section in _buttons)
             section.ButtonPressed += () => ToggleButtons(section);
 
-        Settings.Pressed += () =>
-        {
-            // TODO: Implement Settings Dialog
-            GD.Print("Show Settings...");
-        };
+        Settings.Pressed += () => SettingsDialog.Show();
         
         DownloadSection.ButtonPressed += () =>
         {
