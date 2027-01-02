@@ -45,14 +45,11 @@ public partial class Projects : PanelContainer
     [GodotOverride]
     public void OnReady()
     {
-        CreateProject.Pressed += () =>
-        {
-            var dlg = NewProject.Instantiate();
-            MainWindow.GetInstance()!.AddChild(dlg);
-            // Custom models cannot travel through Godot signals, so the dialog
-            // emits a plain ProjectCreated event and the list is re-queried.
-            dlg.ProjectCreated += Populate;
-        };
+        // The button opens its popup menu; each item routes to its own flow.
+        // MenuButton itself exposes no item-click event in the 4.6 bindings,
+        // so the signal is taken from its popup menu (item ids 0-5).
+        CreateProject.GetPopup().IdPressed += OnNewProjectMenuItem;
+        AddRepository.Pressed += OpenRepositoryCloneDialog;
 
         AddPlugin.Pressed += OpenAddPluginDialog;
         OpenGodot.Pressed += OpenSelectedProject;
@@ -83,6 +80,564 @@ public partial class Projects : PanelContainer
             GD.PrintErr($"Project auto-scan failed: {ex}");
         }
     }
+
+    #region New Project menu
+
+    /// <summary>
+    /// Routes the items of the New Project popup menu: 0 New, 1 New with
+    /// Project Name (from settings), 2 Existing Project Directory...,
+    /// 3 Clone an Existing Project, 4 Project Manager Settings, 5 About Godot.
+    /// </summary>
+    private void OnNewProjectMenuItem(long id)
+    {
+        switch (id)
+        {
+            case 0:
+                OpenNewProjectDialog(null);
+                break;
+            case 1:
+                OpenNewProjectDialog(GlobalSettings.DefaultProjectName);
+                break;
+            case 2:
+                PickExistingProjectDirectory();
+                break;
+            case 3:
+                PickCloneSource();
+                break;
+            case 4:
+                SettingsDialog.Show();
+                break;
+            case 5:
+                OS.ShellOpen("https://godotengine.org");
+                break;
+        }
+    }
+
+    /// <summary>
+    /// Opens the template-based New Project dialog.
+    /// <paramref name="prefilledName"/> pre-fills the project name in the
+    /// create step; null keeps the template's name there.
+    /// </summary>
+    private void OpenNewProjectDialog(string? prefilledName)
+    {
+        var dlg = NewProject.Instantiate();
+        if (!string.IsNullOrWhiteSpace(prefilledName)) dlg.PrefilledName = prefilledName;
+        MainWindow.GetInstance()!.AddChild(dlg);
+        // Custom models cannot travel through Godot signals, so the dialog
+        // emits a plain ProjectCreated event and the list is re-queried.
+        dlg.ProjectCreated += Populate;
+    }
+
+    /// <summary>
+    /// "Existing Project Directory...": picks a folder and registers it when
+    /// it contains a project.godot file.
+    /// </summary>
+    private void PickExistingProjectDirectory()
+    {
+        var picker = new FileDialog
+        {
+            Access = FileDialog.AccessEnum.Filesystem,
+            FileMode = FileDialog.FileModeEnum.OpenDir,
+            Title = "Choose the folder of an existing Godot project"
+        };
+        AddChild(picker);
+        picker.DirSelected += path =>
+        {
+            picker.QueueFree();
+            RegisterProjectDirectory(path);
+        };
+        picker.PopupCentered(new Vector2I(760, 520));
+    }
+
+    /// <summary>
+    /// Registers a folder as a project when it holds a project.godot file and
+    /// is not in the list yet.
+    /// </summary>
+    private void RegisterProjectDirectory(string path)
+    {
+        var db = MainWindow.GetInstance()?.Context;
+        if (db == null) return;
+
+        var normalized = NormalizeDir(path);
+        if (normalized == null || !Directory.Exists(normalized))
+        {
+            OS.Alert($"\"{path}\" is not a valid folder.", "Invalid Folder");
+            return;
+        }
+        if (!ProjectScanner.IsProjectFolder(normalized))
+        {
+            OS.Alert(
+                $"\"{normalized}\" does not contain a {ProjectScanner.ProjectConfigFileName} file, so it is not a Godot project.",
+                "Not a Godot Project");
+            return;
+        }
+        // Materialized first: SameDirectory cannot be translated to SQL.
+        if (db.ProjectFiles.ToList().Any(p => SameDirectory(p.Path, normalized)))
+        {
+            OS.Alert("That project is already in the list.", "Already Registered");
+            return;
+        }
+
+        try
+        {
+            db.ProjectFiles.Add(new ProjectFile
+            {
+                Name = Path.GetFileName(normalized),
+                Path = normalized,
+                ProjectFilePath = Path.Join(normalized, ProjectScanner.ProjectConfigFileName),
+            });
+            db.SaveChanges();
+        }
+        catch (Exception ex)
+        {
+            GD.PrintErr($"Could not register the project: {ex}");
+            OS.Alert($"The project record could not be saved: {ex.Message}", "Registration Failed");
+            return;
+        }
+
+        Populate();
+    }
+
+    #endregion
+
+    #region Clone an Existing Project
+
+    /// <summary>
+    /// "Clone an Existing Project" step 1: picks the source folder, which must
+    /// contain a project.godot file. Step 2 asks for the name and destination.
+    /// </summary>
+    private void PickCloneSource()
+    {
+        var picker = new FileDialog
+        {
+            Access = FileDialog.AccessEnum.Filesystem,
+            FileMode = FileDialog.FileModeEnum.OpenDir,
+            Title = "Choose the folder of the project to clone"
+        };
+        AddChild(picker);
+        picker.DirSelected += path =>
+        {
+            picker.QueueFree();
+            if (!ProjectScanner.IsProjectFolder(path))
+            {
+                OS.Alert(
+                    $"\"{path}\" does not contain a {ProjectScanner.ProjectConfigFileName} file, so it cannot be cloned.",
+                    "Not a Godot Project");
+                return;
+            }
+            ShowCloneWindow(path);
+        };
+        picker.PopupCentered(new Vector2I(760, 520));
+    }
+
+    private void ShowCloneWindow(string source)
+    {
+        var win = new Window
+        {
+            Title = "Clone Project",
+            Size = new Vector2I(540, 300),
+            MinSize = new Vector2I(460, 260)
+        };
+        AddChild(win);
+        win.CloseRequested += () => win.QueueFree();
+
+        var margin = new MarginContainer();
+        win.AddChild(margin);
+        margin.SetAnchorsPreset(Control.LayoutPreset.FullRect);
+        margin.AddThemeConstantOverride("margin_left", 20);
+        margin.AddThemeConstantOverride("margin_right", 20);
+        margin.AddThemeConstantOverride("margin_top", 16);
+        margin.AddThemeConstantOverride("margin_bottom", 16);
+
+        var vbox = new VBoxContainer();
+        margin.AddChild(vbox);
+        vbox.AddThemeConstantOverride("separation", 10);
+
+        vbox.AddChild(new Label
+        {
+            Text = $"Copy {source} to a new location.",
+            AutowrapMode = TextServer.AutowrapMode.Word
+        });
+
+        vbox.AddChild(new Label { Text = "New project name:" });
+        var sourceNormalized = NormalizeDir(source) ?? source;
+        var nameEdit = new LineEdit { Text = Path.GetFileName(sourceNormalized) };
+        vbox.AddChild(nameEdit);
+
+        vbox.AddChild(new Label { Text = "Destination folder:" });
+        var locationRow = new HBoxContainer();
+        locationRow.AddThemeConstantOverride("separation", 8);
+        var dirEdit = new LineEdit { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        // Prefer the configured default location, else clone next to the source.
+        if (Directory.Exists(GlobalSettings.DefaultProjectLocation))
+            dirEdit.Text = GlobalSettings.DefaultProjectLocation;
+        else
+        {
+            var sourceParent = Directory.GetParent(sourceNormalized)?.FullName;
+            if (!string.IsNullOrEmpty(sourceParent)) dirEdit.Text = sourceParent;
+        }
+        locationRow.AddChild(dirEdit);
+        var browseButton = new Button { Text = "Browse..." };
+        locationRow.AddChild(browseButton);
+        vbox.AddChild(locationRow);
+
+        var statusLabel = new Label { AutowrapMode = TextServer.AutowrapMode.Word };
+        vbox.AddChild(statusLabel);
+
+        var buttonRow = new HBoxContainer();
+        buttonRow.AddThemeConstantOverride("separation", 8);
+        var cloneButton = new Button { Text = "Clone Project" };
+        var cancelButton = new Button { Text = "Cancel" };
+        buttonRow.AddChild(cloneButton);
+        buttonRow.AddChild(new Control { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill });
+        buttonRow.AddChild(cancelButton);
+        vbox.AddChild(buttonRow);
+
+        cancelButton.Pressed += () => win.QueueFree();
+
+        var dirPicker = new FileDialog
+        {
+            Access = FileDialog.AccessEnum.Filesystem,
+            FileMode = FileDialog.FileModeEnum.OpenDir
+        };
+        AddChild(dirPicker);
+        dirPicker.DirSelected += path => dirEdit.Text = path;
+        browseButton.Pressed += () =>
+        {
+            dirPicker.Title = "Choose the folder that will contain the clone";
+            dirPicker.PopupCentered(new Vector2I(760, 520));
+        };
+
+        cloneButton.Pressed += () =>
+            StartClone(win, sourceNormalized, nameEdit, dirEdit, statusLabel, cloneButton);
+    }
+
+    private async void StartClone(Window win, string source, LineEdit nameEdit, LineEdit dirEdit, Label statusLabel, Button cloneButton)
+    {
+        var name = nameEdit.Text.Trim();
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            statusLabel.Text = "Enter a project name.";
+            return;
+        }
+        if (name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+        {
+            statusLabel.Text = "The project name contains invalid characters.";
+            return;
+        }
+
+        string destParent;
+        try
+        {
+            destParent = Path.GetFullPath(dirEdit.Text.Trim());
+        }
+        catch (Exception)
+        {
+            statusLabel.Text = $"\"{dirEdit.Text}\" is not a valid folder path.";
+            return;
+        }
+        if (!Directory.Exists(destParent))
+        {
+            statusLabel.Text = $"The folder \"{destParent}\" does not exist.";
+            return;
+        }
+
+        var target = Path.Join(destParent, name);
+        if (Directory.Exists(target))
+        {
+            statusLabel.Text = $"The folder \"{target}\" already exists.";
+            return;
+        }
+
+        cloneButton.Disabled = true;
+        statusLabel.Text = $"Cloning to {target}...";
+
+        try
+        {
+            // The copy runs on a thread pool task (pure System.IO); the record
+            // is written afterwards on the main thread, like every other
+            // database write.
+            await Task.Run(() => CopyProjectFolder(source, target));
+        }
+        catch (Exception ex)
+        {
+            GD.PrintErr($"Clone failed: {ex}");
+            statusLabel.Text = $"Clone failed: {ex.Message}";
+            cloneButton.Disabled = false;
+            // A partially copied target would confuse the next attempt.
+            TryDeleteDirectory(target);
+            return;
+        }
+
+        var db = MainWindow.GetInstance()?.Context;
+        if (db == null)
+        {
+            cloneButton.Disabled = false;
+            return;
+        }
+
+        try
+        {
+            db.ProjectFiles.Add(new ProjectFile
+            {
+                Name = name,
+                Path = target,
+                ProjectFilePath = Path.Join(target, ProjectScanner.ProjectConfigFileName),
+            });
+            db.SaveChanges();
+        }
+        catch (Exception ex)
+        {
+            GD.PrintErr($"Could not save the cloned project: {ex}");
+            statusLabel.Text = $"The clone was copied, but saving its record failed: {ex.Message}";
+            cloneButton.Disabled = false;
+            return;
+        }
+
+        Populate();
+        win.QueueFree();
+    }
+
+    /// <summary>
+    /// Recursive project copy that skips .godot cache folders: they are
+    /// regenerated by the editor on first open. Junction points are not
+    /// followed so link loops cannot make the copy run away.
+    /// </summary>
+    private static void CopyProjectFolder(string source, string target)
+    {
+        Directory.CreateDirectory(target);
+        foreach (var dir in Directory.GetDirectories(source))
+        {
+            var dirName = Path.GetFileName(dir);
+            if (string.Equals(dirName, ".godot", StringComparison.OrdinalIgnoreCase)) continue;
+            if ((new DirectoryInfo(dir).Attributes & FileAttributes.ReparsePoint) != 0) continue;
+            CopyProjectFolder(dir, Path.Join(target, dirName));
+        }
+        foreach (var file in Directory.GetFiles(source))
+            File.Copy(file, Path.Join(target, Path.GetFileName(file)));
+    }
+
+    private static void TryDeleteDirectory(string path)
+    {
+        try
+        {
+            if (Directory.Exists(path)) Directory.Delete(path, true);
+        }
+        catch (Exception ex)
+        {
+            GD.PrintErr($"Could not clean up the incomplete copy at {path}: {ex.Message}");
+        }
+    }
+
+    #endregion
+
+    #region Add from Repository (git clone)
+
+    /// <summary>
+    /// "Add from Repository": clones a git repository into the destination
+    /// folder and registers it when it contains a project.godot file. git must
+    /// be installed and on PATH; a missing git is reported, not crashed on.
+    /// </summary>
+    private void OpenRepositoryCloneDialog()
+    {
+        var win = new Window
+        {
+            Title = "Add from Repository",
+            Size = new Vector2I(560, 280),
+            MinSize = new Vector2I(460, 240)
+        };
+        AddChild(win);
+        win.CloseRequested += () => win.QueueFree();
+
+        var margin = new MarginContainer();
+        win.AddChild(margin);
+        margin.SetAnchorsPreset(Control.LayoutPreset.FullRect);
+        margin.AddThemeConstantOverride("margin_left", 20);
+        margin.AddThemeConstantOverride("margin_right", 20);
+        margin.AddThemeConstantOverride("margin_top", 16);
+        margin.AddThemeConstantOverride("margin_bottom", 16);
+
+        var vbox = new VBoxContainer();
+        margin.AddChild(vbox);
+        vbox.AddThemeConstantOverride("separation", 10);
+
+        vbox.AddChild(new Label
+        {
+            Text = $"Clone a git repository as a new project. The repository must contain a {ProjectScanner.ProjectConfigFileName} file.",
+            AutowrapMode = TextServer.AutowrapMode.Word
+        });
+
+        vbox.AddChild(new Label { Text = "Repository URL:" });
+        var urlEdit = new LineEdit { PlaceholderText = "https://github.com/user/repository.git" };
+        vbox.AddChild(urlEdit);
+
+        vbox.AddChild(new Label { Text = "Destination folder:" });
+        var locationRow = new HBoxContainer();
+        locationRow.AddThemeConstantOverride("separation", 8);
+        var dirEdit = new LineEdit { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        if (Directory.Exists(GlobalSettings.DefaultProjectLocation))
+            dirEdit.Text = GlobalSettings.DefaultProjectLocation;
+        locationRow.AddChild(dirEdit);
+        var browseButton = new Button { Text = "Browse..." };
+        locationRow.AddChild(browseButton);
+        vbox.AddChild(locationRow);
+
+        var statusLabel = new Label { AutowrapMode = TextServer.AutowrapMode.Word };
+        vbox.AddChild(statusLabel);
+
+        var buttonRow = new HBoxContainer();
+        buttonRow.AddThemeConstantOverride("separation", 8);
+        var cloneButton = new Button { Text = "Clone Repository" };
+        var cancelButton = new Button { Text = "Close" };
+        buttonRow.AddChild(cloneButton);
+        buttonRow.AddChild(new Control { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill });
+        buttonRow.AddChild(cancelButton);
+        vbox.AddChild(buttonRow);
+
+        cancelButton.Pressed += () => win.QueueFree();
+
+        var dirPicker = new FileDialog
+        {
+            Access = FileDialog.AccessEnum.Filesystem,
+            FileMode = FileDialog.FileModeEnum.OpenDir
+        };
+        AddChild(dirPicker);
+        dirPicker.DirSelected += path => dirEdit.Text = path;
+        browseButton.Pressed += () =>
+        {
+            dirPicker.Title = "Choose the folder that will contain the repository";
+            dirPicker.PopupCentered(new Vector2I(760, 520));
+        };
+
+        cloneButton.Pressed += () => StartGitClone(win, urlEdit, dirEdit, statusLabel, cloneButton);
+    }
+
+    private async void StartGitClone(Window win, LineEdit urlEdit, LineEdit dirEdit, Label statusLabel, Button cloneButton)
+    {
+        var url = urlEdit.Text.Trim();
+        if (url.Length == 0)
+        {
+            statusLabel.Text = "Enter a repository URL.";
+            return;
+        }
+
+        // git names the folder after the last URL segment without ".git".
+        var trimmedUrl = url.TrimEnd('/', '\\');
+        var slash = Math.Max(trimmedUrl.LastIndexOf('/'), trimmedUrl.LastIndexOf('\\'));
+        var name = slash >= 0 ? trimmedUrl[(slash + 1)..] : trimmedUrl;
+        if (name.EndsWith(".git", StringComparison.OrdinalIgnoreCase)) name = name[..^4];
+        if (name.Length == 0 || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+        {
+            statusLabel.Text = "The repository URL does not end with a usable folder name.";
+            return;
+        }
+
+        string destParent;
+        try
+        {
+            destParent = Path.GetFullPath(dirEdit.Text.Trim());
+        }
+        catch (Exception)
+        {
+            statusLabel.Text = $"\"{dirEdit.Text}\" is not a valid folder path.";
+            return;
+        }
+        if (!Directory.Exists(destParent))
+        {
+            statusLabel.Text = $"The folder \"{destParent}\" does not exist.";
+            return;
+        }
+
+        var target = Path.Join(destParent, name);
+        if (Directory.Exists(target))
+        {
+            statusLabel.Text = $"The folder \"{target}\" already exists.";
+            return;
+        }
+
+        cloneButton.Disabled = true;
+        statusLabel.Text = "Cloning...";
+
+        int exitCode;
+        string output;
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = "git",
+                ArgumentList = { "clone", url, target },
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            using var process = new Process { StartInfo = psi };
+            process.Start();
+            // Both streams are drained concurrently so a chatty clone cannot
+            // deadlock on a full pipe buffer.
+            var stdoutTask = process.StandardOutput.ReadToEndAsync();
+            var stderrTask = process.StandardError.ReadToEndAsync();
+            await process.WaitForExitAsync();
+            var stdout = await stdoutTask;
+            var stderr = await stderrTask;
+            exitCode = process.ExitCode;
+            output = string.IsNullOrWhiteSpace(stderr) ? stdout : stderr;
+        }
+        catch (Exception ex)
+        {
+            // Win32Exception when git is not installed or not on PATH.
+            GD.PrintErr($"git clone could not start: {ex}");
+            statusLabel.Text = $"Could not run git: {ex.Message}. Is git installed and on PATH?";
+            cloneButton.Disabled = false;
+            return;
+        }
+
+        if (exitCode != 0)
+        {
+            statusLabel.Text = $"git clone failed (exit code {exitCode}): {Elide(output.Trim(), 300)}";
+            cloneButton.Disabled = false;
+            // git may have left a partial folder behind.
+            TryDeleteDirectory(target);
+            return;
+        }
+
+        if (!ProjectScanner.IsProjectFolder(target))
+        {
+            statusLabel.Text = $"Cloned into {target}, but it contains no {ProjectScanner.ProjectConfigFileName} file, so it was not added to the list.";
+            cloneButton.Disabled = false;
+            return;
+        }
+
+        var db = MainWindow.GetInstance()?.Context;
+        if (db == null)
+        {
+            cloneButton.Disabled = false;
+            return;
+        }
+
+        try
+        {
+            db.ProjectFiles.Add(new ProjectFile
+            {
+                Name = name,
+                Path = target,
+                ProjectFilePath = Path.Join(target, ProjectScanner.ProjectConfigFileName),
+            });
+            db.SaveChanges();
+        }
+        catch (Exception ex)
+        {
+            GD.PrintErr($"Could not save the cloned repository: {ex}");
+            statusLabel.Text = $"The repository was cloned, but saving its record failed: {ex.Message}";
+            cloneButton.Disabled = false;
+            return;
+        }
+
+        Populate();
+        win.QueueFree();
+    }
+
+    #endregion
 
     /// <summary>
     /// Scans folders for projects and refreshes the list when anything new

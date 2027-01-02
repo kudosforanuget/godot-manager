@@ -29,6 +29,13 @@ public partial class NewProject : PanelContainer
     [Signal]
     public delegate void ProjectCreatedEventHandler();
 
+    /// <summary>
+    /// When set, the create dialog starts with this project name instead of
+    /// the template's name. Set by the "New with Project Name" entry of the
+    /// New Project menu.
+    /// </summary>
+    public string? PrefilledName { get; set; }
+
     /// <summary>Sentinel category that lists locally available library templates.</summary>
     private const string LibraryCategory = "__library__";
 
@@ -464,7 +471,10 @@ public partial class NewProject : PanelContainer
         vbox.AddChild(new Label { Text = $"Create a new project from \"{templateName}\"." });
 
         vbox.AddChild(new Label { Text = "Project name:" });
-        var nameEdit = new LineEdit { Text = templateName };
+        var nameEdit = new LineEdit
+        {
+            Text = string.IsNullOrWhiteSpace(PrefilledName) ? templateName : PrefilledName
+        };
         vbox.AddChild(nameEdit);
 
         vbox.AddChild(new Label { Text = "Project location:" });
@@ -475,6 +485,9 @@ public partial class NewProject : PanelContainer
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
             PlaceholderText = "Folder that will contain the project (defaults to your home folder)"
         };
+        // Start from the configured default location when that folder exists.
+        if (Directory.Exists(GlobalSettings.DefaultProjectLocation))
+            dirEdit.Text = GlobalSettings.DefaultProjectLocation;
         locationRow.AddChild(dirEdit);
         var browseButton = new Button { Text = "Browse..." };
         locationRow.AddChild(browseButton);

@@ -329,7 +329,7 @@ public static class SettingsDialog
 
         var generalHint = new Label
         {
-            Text = "The default location and name are used by \"New with Project Name\" in the New Project menu.",
+            Text = "The default location pre-fills the project folder in the New Project dialog; the default name pre-fills \"New with Project Name\".",
             AutowrapMode = TextServer.AutowrapMode.Word,
             Modulate = new Color(1, 1, 1, 0.6f),
         };

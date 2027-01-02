@@ -7,6 +7,7 @@
 [ext_resource type="Texture2D" uid="uid://cqqnisr4uts6p" path="res://Assets/Icons/magnify-glass.svg" id="4_gh275"]
 [ext_resource type="FontFile" uid="uid://d340u3rh2vgve" path="res://Assets/Fonts/UbuntuSansNerdFont-Bold.ttf" id="5_gaenh"]
 [ext_resource type="PackedScene" uid="uid://qwy2g6b4jwj" path="res://Library/UI/ListView.tscn" id="6_j28jf"]
+[ext_resource type="Texture2D" uid="uid://wjrvgy5jo8ai" path="res://Assets/Icons/gear.svg" id="7_w4n8p"]
 
 [sub_resource type="LabelSettings" id="LabelSettings_mgnd2"]
 font = ExtResource("2_j28jf")
@@ -69,26 +70,37 @@ size_flags_horizontal = 3
 [node name="Buttons" type="HBoxContainer" parent="VBoxContainer/SectionHeader/HBoxContainer" unique_id=199074209]
 layout_mode = 2
 
-[node name="AddProject" type="MenuButton" parent="VBoxContainer/SectionHeader/HBoxContainer/Buttons" unique_id=375126134]
+[node name="AddRepository" type="Button" parent="VBoxContainer/SectionHeader/HBoxContainer/Buttons" unique_id=375126134]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_vertical = 4
-text = "Add ▼"
-flat = false
-item_count = 2
-popup/item_0/text = "Add project from disk"
-popup/item_0/icon = ExtResource("2_gaenh")
-popup/item_0/id = 0
-popup/item_1/text = "Add from repository"
-popup/item_1/icon = ExtResource("3_j28jf")
-popup/item_1/id = 1
+text = "Add from Repository"
+icon = ExtResource("3_j28jf")
 
-[node name="CreateProject" type="Button" parent="VBoxContainer/SectionHeader/HBoxContainer/Buttons" unique_id=936607341]
+[node name="CreateProject" type="MenuButton" parent="VBoxContainer/SectionHeader/HBoxContainer/Buttons" unique_id=936607341]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_vertical = 4
 theme_type_variation = &"PrimaryButton"
 text = "New Project"
+item_count = 6
+popup/item_0/text = "New"
+popup/item_0/icon = ExtResource("2_gaenh")
+popup/item_0/id = 0
+popup/item_1/text = "New with Project Name (from settings)"
+popup/item_1/icon = ExtResource("2_gaenh")
+popup/item_1/id = 1
+popup/item_2/text = "Existing Project Directory..."
+popup/item_2/icon = ExtResource("2_gaenh")
+popup/item_2/id = 2
+popup/item_3/text = "Clone an Existing Project"
+popup/item_3/icon = ExtResource("2_gaenh")
+popup/item_3/id = 3
+popup/item_4/text = "Project Manager Settings"
+popup/item_4/icon = ExtResource("7_w4n8p")
+popup/item_4/id = 4
+popup/item_5/text = "About Godot"
+popup/item_5/id = 5
 
 [node name="NavSearch" type="MarginContainer" parent="VBoxContainer" unique_id=1948759964]
 custom_minimum_size = Vector2(0, 56)
