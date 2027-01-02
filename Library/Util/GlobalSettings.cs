@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using Godot;
 using GodotManager.Library.FileIO;
 
@@ -11,6 +13,40 @@ public static class GlobalSettings
     public static int ProxyPort { get; set; } = 0;
     public static bool UseProxy { get; set; } = false;
     public static string StoreUrl { get; set; } = "https://store.godotengine.org/api/v1/";
+
+    /// <summary>
+    /// Folders the project scanner searches recursively for project.godot
+    /// files. Configured in Settings > Projects.
+    /// </summary&gt;
+    public static List<string> ScanDirs { get; set; } = [];
+
+    /// <summary>
+    /// When true, the configured scan directories are searched for new
+    /// projects once at startup.
+    /// </summary&gt;
+    public static bool EnableAutoScan { get; set; } = false;
+
+    /// <summary>
+    /// Folder new projects are created in by default (Documents\Projects on
+    /// Windows, like the original manager).
+    /// </summary&gt;
+    public static string DefaultProjectLocation { get; set; } =
+        Path.Join(DefaultDocumentsPath(), "Projects");
+
+    /// <summary>
+    /// Project name used by "New with Project Name" and as the default in the
+    /// new-project dialog.
+    /// </summary&gt;
+    public static string DefaultProjectName { get; set; } = "NewProject";
+
+    private static string DefaultDocumentsPath()
+    {
+        var docs = System.Environment.GetFolderPath(System.Environment.SpecialFolder.MyDocuments);
+        if (!string.IsNullOrWhiteSpace(docs)) return docs;
+        var home = OS.GetEnvironment("HOME") ?? OS.GetEnvironment("USERPROFILE");
+        return string.IsNullOrWhiteSpace(home) ? "." : home;
+    }
+
     public static string CacheDir { get; set; } = "user://cache".GlobalizePath();
     public static string NewsImagePath => Path.Join(CacheDir, "images", "news");
     public static string NewsAvatarImagePath => Path.Join(CacheDir, "images", "avatar");
@@ -54,6 +90,16 @@ public static class GlobalSettings
         CacheDir = dict["CacheDir"].AsString();
         EnginePath = dict["EnginePath"].AsString();
         IsFirstRun = dict["IsFirstRun"].AsBool();
+        // Keys added after the first release: only read them when present so
+        // settings.json files written by older versions keep loading.
+        if (dict.ContainsKey("ScanDirs"))
+            ScanDirs = dict["ScanDirs"].AsGodotArray().Select(x => x.AsString()).ToList();
+        if (dict.ContainsKey("EnableAutoScan"))
+            EnableAutoScan = dict["EnableAutoScan"].AsBool();
+        if (dict.ContainsKey("DefaultProjectLocation"))
+            DefaultProjectLocation = dict["DefaultProjectLocation"].AsString();
+        if (dict.ContainsKey("DefaultProjectName"))
+            DefaultProjectName = dict["DefaultProjectName"].AsString();
     }
 
     public static void SaveSettings()
@@ -68,6 +114,12 @@ public static class GlobalSettings
         dict["EnginePath"] = EnginePath;
         dict["GodotManagerVersion"] = GodotManagerVersion.ToString();
         dict["IsFirstRun"] = IsFirstRun;
+        dict["EnableAutoScan"] = EnableAutoScan;
+        var scanDirs = new Godot.Collections.Array<string>();
+        foreach (var dir in ScanDirs) scanDirs.Add(dir);
+        dict["ScanDirs"] = scanDirs;
+        dict["DefaultProjectLocation"] = DefaultProjectLocation;
+        dict["DefaultProjectName"] = DefaultProjectName;
         fh.Write(Godot.Json.Stringify(dict).ToAsciiBuffer());
         fh.Close();
     }
