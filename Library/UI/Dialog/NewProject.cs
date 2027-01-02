@@ -450,8 +450,8 @@ public partial class NewProject : PanelContainer
         var win = new Window
         {
             Title = "Create Project",
-            Size = new Vector2I(540, 300),
-            MinSize = new Vector2I(460, 260)
+            Size = new Vector2I(540, 340),
+            MinSize = new Vector2I(460, 280)
         };
         AddChild(win);
         win.CloseRequested += () => win.QueueFree();
@@ -468,16 +468,24 @@ public partial class NewProject : PanelContainer
         margin.AddChild(vbox);
         vbox.AddThemeConstantOverride("separation", 10);
 
-        vbox.AddChild(new Label { Text = $"Create a new project from \"{templateName}\"." });
+        // Embedded subwindows have no title bar, so the button row below is the
+        // only way out: the form scrolls and the buttons stay pinned in view.
+        var scroll = new ScrollContainer { SizeFlagsVertical = Control.SizeFlags.ExpandFill };
+        vbox.AddChild(scroll);
+        var form = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        scroll.AddChild(form);
+        form.AddThemeConstantOverride("separation", 10);
 
-        vbox.AddChild(new Label { Text = "Project name:" });
+        form.AddChild(new Label { Text = $"Create a new project from \"{templateName}\"." });
+
+        form.AddChild(new Label { Text = "Project name:" });
         var nameEdit = new LineEdit
         {
             Text = string.IsNullOrWhiteSpace(PrefilledName) ? templateName : PrefilledName
         };
-        vbox.AddChild(nameEdit);
+        form.AddChild(nameEdit);
 
-        vbox.AddChild(new Label { Text = "Project location:" });
+        form.AddChild(new Label { Text = "Project location:" });
         var locationRow = new HBoxContainer();
         locationRow.AddThemeConstantOverride("separation", 8);
         var dirEdit = new LineEdit
@@ -491,10 +499,10 @@ public partial class NewProject : PanelContainer
         locationRow.AddChild(dirEdit);
         var browseButton = new Button { Text = "Browse..." };
         locationRow.AddChild(browseButton);
-        vbox.AddChild(locationRow);
+        form.AddChild(locationRow);
 
         var statusLabel = new Label { AutowrapMode = TextServer.AutowrapMode.Word };
-        vbox.AddChild(statusLabel);
+        form.AddChild(statusLabel);
 
         var buttonRow = new HBoxContainer();
         buttonRow.AddThemeConstantOverride("separation", 8);

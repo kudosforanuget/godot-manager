@@ -235,8 +235,8 @@ public partial class Projects : PanelContainer
         var win = new Window
         {
             Title = "Clone Project",
-            Size = new Vector2I(540, 300),
-            MinSize = new Vector2I(460, 260)
+            Size = new Vector2I(540, 360),
+            MinSize = new Vector2I(460, 300)
         };
         AddChild(win);
         win.CloseRequested += () => win.QueueFree();
@@ -253,18 +253,26 @@ public partial class Projects : PanelContainer
         margin.AddChild(vbox);
         vbox.AddThemeConstantOverride("separation", 10);
 
-        vbox.AddChild(new Label
+        // Embedded subwindows have no title bar, so the button row below is the
+        // only way out: the form scrolls and the buttons stay pinned in view.
+        var scroll = new ScrollContainer { SizeFlagsVertical = Control.SizeFlags.ExpandFill };
+        vbox.AddChild(scroll);
+        var form = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        scroll.AddChild(form);
+        form.AddThemeConstantOverride("separation", 10);
+
+        form.AddChild(new Label
         {
             Text = $"Copy {source} to a new location.",
             AutowrapMode = TextServer.AutowrapMode.Word
         });
 
-        vbox.AddChild(new Label { Text = "New project name:" });
+        form.AddChild(new Label { Text = "New project name:" });
         var sourceNormalized = NormalizeDir(source) ?? source;
         var nameEdit = new LineEdit { Text = Path.GetFileName(sourceNormalized) };
-        vbox.AddChild(nameEdit);
+        form.AddChild(nameEdit);
 
-        vbox.AddChild(new Label { Text = "Destination folder:" });
+        form.AddChild(new Label { Text = "Destination folder:" });
         var locationRow = new HBoxContainer();
         locationRow.AddThemeConstantOverride("separation", 8);
         var dirEdit = new LineEdit { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
@@ -279,10 +287,10 @@ public partial class Projects : PanelContainer
         locationRow.AddChild(dirEdit);
         var browseButton = new Button { Text = "Browse..." };
         locationRow.AddChild(browseButton);
-        vbox.AddChild(locationRow);
+        form.AddChild(locationRow);
 
         var statusLabel = new Label { AutowrapMode = TextServer.AutowrapMode.Word };
-        vbox.AddChild(statusLabel);
+        form.AddChild(statusLabel);
 
         var buttonRow = new HBoxContainer();
         buttonRow.AddThemeConstantOverride("separation", 8);
@@ -443,8 +451,8 @@ public partial class Projects : PanelContainer
         var win = new Window
         {
             Title = "Add from Repository",
-            Size = new Vector2I(560, 280),
-            MinSize = new Vector2I(460, 240)
+            Size = new Vector2I(560, 360),
+            MinSize = new Vector2I(460, 300)
         };
         AddChild(win);
         win.CloseRequested += () => win.QueueFree();
@@ -461,17 +469,25 @@ public partial class Projects : PanelContainer
         margin.AddChild(vbox);
         vbox.AddThemeConstantOverride("separation", 10);
 
-        vbox.AddChild(new Label
+        // Embedded subwindows have no title bar, so the button row below is the
+        // only way out: the form scrolls and the buttons stay pinned in view.
+        var scroll = new ScrollContainer { SizeFlagsVertical = Control.SizeFlags.ExpandFill };
+        vbox.AddChild(scroll);
+        var form = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        scroll.AddChild(form);
+        form.AddThemeConstantOverride("separation", 10);
+
+        form.AddChild(new Label
         {
             Text = $"Clone a git repository as a new project. The repository must contain a {ProjectScanner.ProjectConfigFileName} file.",
             AutowrapMode = TextServer.AutowrapMode.Word
         });
 
-        vbox.AddChild(new Label { Text = "Repository URL:" });
+        form.AddChild(new Label { Text = "Repository URL:" });
         var urlEdit = new LineEdit { PlaceholderText = "https://github.com/user/repository.git" };
-        vbox.AddChild(urlEdit);
+        form.AddChild(urlEdit);
 
-        vbox.AddChild(new Label { Text = "Destination folder:" });
+        form.AddChild(new Label { Text = "Destination folder:" });
         var locationRow = new HBoxContainer();
         locationRow.AddThemeConstantOverride("separation", 8);
         var dirEdit = new LineEdit { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
@@ -480,10 +496,10 @@ public partial class Projects : PanelContainer
         locationRow.AddChild(dirEdit);
         var browseButton = new Button { Text = "Browse..." };
         locationRow.AddChild(browseButton);
-        vbox.AddChild(locationRow);
+        form.AddChild(locationRow);
 
         var statusLabel = new Label { AutowrapMode = TextServer.AutowrapMode.Word };
-        vbox.AddChild(statusLabel);
+        form.AddChild(statusLabel);
 
         var buttonRow = new HBoxContainer();
         buttonRow.AddThemeConstantOverride("separation", 8);
