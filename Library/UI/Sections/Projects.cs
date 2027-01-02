@@ -5,9 +5,11 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using GodotManager.Library.Managers;
 using GodotManager.Library.Models;
 using GodotManager.Library.Network.Store;
+using GodotManager.Library.Util;
 using Microsoft.EntityFrameworkCore;
 
 namespace GodotManager.Library.UI.Sections;
@@ -26,6 +28,12 @@ public partial class Projects : PanelContainer
     private ProjectFile? _panelProject;
     private ConfirmationDialog? _confirmDialog;
     private InstalledStoreAsset? _pendingUninstall;
+
+    /// <summary>
+    /// True while a directory scan is running, so repeated "Scan Directories
+    /// Now" clicks cannot start overlapping scans.
+    /// </summary>
+    private bool _scanning;
 
     /// <summary>
     /// The row built for each project in the list, keyed by project Id, so
@@ -50,6 +58,54 @@ public partial class Projects : PanelContainer
         OpenGodot.Pressed += OpenSelectedProject;
 
         Populate();
+
+        // Once per startup, look for projects in the configured folders when
+        // auto-scan is enabled. Runs in the background; the list refreshes
+        // itself when new projects show up.
+        if (GlobalSettings.EnableAutoScan && GlobalSettings.ScanDirs.Count > 0)
+            AutoScanOnStartup();
+    }
+
+    /// <summary>
+    /// Startup auto-scan: registers projects found in the configured scan
+    /// directories without bothering the user with a dialog.
+    /// </summary>
+    private async void AutoScanOnStartup()
+    {
+        try
+        {
+            var added = await ScanNowAsync();
+            if (added > 0)
+                GD.Print($"Project auto-scan registered {added} new project(s).");
+        }
+        catch (Exception ex)
+        {
+            GD.PrintErr($"Project auto-scan failed: {ex}");
+        }
+    }
+
+    /// <summary>
+    /// Scans the configured folders for projects and refreshes the list when
+    /// anything new was found. Returns the number of newly registered
+    /// projects, or -1 when a scan is already running. Used by the settings
+    /// dialog ("Scan Directories Now") and by the startup auto-scan.
+    /// </summary>
+    public async Task<int> ScanNowAsync()
+    {
+        var db = MainWindow.GetInstance()?.Context;
+        if (db == null || _scanning) return -1;
+
+        _scanning = true;
+        try
+        {
+            var added = await ProjectScanner.ScanDirectoriesAsync(db, GlobalSettings.ScanDirs);
+            if (added > 0) Populate();
+            return added;
+        }
+        finally
+        {
+            _scanning = false;
+        }
     }
 
     public void Clear()
@@ -60,7 +116,7 @@ public partial class Projects : PanelContainer
     /// <summary>
     /// Rebuilds the project list from the database, most recently created first.
     /// </summary>
-    private void Populate()
+    public void Populate()
     {
         var db = MainWindow.GetInstance()?.Context;
         if (db == null) return;
