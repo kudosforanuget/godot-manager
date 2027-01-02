@@ -62,6 +62,17 @@ switch correctly (TabContainer needs no wiring).
    bottom), so the collapse is specific to the app runtime — likely related to
    Godot embedding child `Window`s (`gui_embed_subwindows` is not overridden
    in `project.godot`). Still open.
+   **Diagnostic lead**: every dialog that calls `PopupCentered()` before
+   showing (Settings dialog, AssetLib detail window) renders correctly, while
+   the four code-built `Window`s in `Projects.cs` that skip it (New Project,
+   Clone, Add from Repository, Add Plugin — all share the identical
+   `new Window { Size, MinSize }` + `AddChild` pattern; New Project is the
+   confirmed case, the other three are presumed affected) are the suspects.
+   Adding a `PopupCentered(size)` call (or an explicit post-`AddChild` size /
+   `ResetSize()`) to those four windows is the cheapest next experiment.
+   Note: the previous headless `GM_PROBE_DIALOG` run produced no output
+   because the exported exe is a GUI-subsystem process — `GD.Print` output is
+   discarded on Windows; a file-based dump would be needed to re-probe.
 3. **Pre-existing build warnings** (not introduced by this audit):
    - `NU1902`/`NU1903`: `SixLabors.ImageSharp` 3.1.11 has known
      moderate/high severity advisories — consider a package update.
