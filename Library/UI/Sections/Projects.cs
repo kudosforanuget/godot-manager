@@ -93,10 +93,10 @@ public partial class Projects : PanelContainer
         switch (id)
         {
             case 0:
-                OpenNewProjectDialog(null);
+                ShowNewProjectDialog();
                 break;
             case 1:
-                OpenNewProjectDialog(GlobalSettings.DefaultProjectName);
+                CreateProjectFromSettings();
                 break;
             case 2:
                 PickExistingProjectDirectory();
@@ -114,11 +114,115 @@ public partial class Projects : PanelContainer
     }
 
     /// <summary>
-    /// Opens the template-based New Project dialog.
-    /// <paramref name="prefilledName"/> pre-fills the project name in the
+    /// "New": the Godot-editor-style create dialog - project name plus folder,
+    /// with no template browsing in the way. A secondary button still opens
+    /// the store-template browser for projects that start from a template.
+    /// </summary>
+    private void ShowNewProjectDialog()
+    {
+        var win = new Window
+        {
+            Title = "New Project",
+            Size = new Vector2I(540, 320),
+            MinSize = new Vector2I(460, 280)
+        };
+        AddChild(win);
+        win.CloseRequested += () => win.QueueFree();
+
+        var margin = new MarginContainer();
+        win.AddChild(margin);
+        margin.SetAnchorsPreset(Control.LayoutPreset.FullRect);
+        margin.AddThemeConstantOverride("margin_left", 20);
+        margin.AddThemeConstantOverride("margin_right", 20);
+        margin.AddThemeConstantOverride("margin_top", 16);
+        margin.AddThemeConstantOverride("margin_bottom", 16);
+
+        var vbox = new VBoxContainer();
+        margin.AddChild(vbox);
+        vbox.AddThemeConstantOverride("separation", 10);
+
+        // Embedded subwindows have no title bar, so the button row below is the
+        // only way out: the form scrolls and the buttons stay pinned in view.
+        var scroll = new ScrollContainer { SizeFlagsVertical = Control.SizeFlags.ExpandFill };
+        vbox.AddChild(scroll);
+        var form = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        scroll.AddChild(form);
+        form.AddThemeConstantOverride("separation", 10);
+
+        form.AddChild(new Label { Text = "Create an empty Godot project." });
+
+        form.AddChild(new Label { Text = "Project name:" });
+        var nameEdit = new LineEdit { PlaceholderText = "MyProject" };
+        form.AddChild(nameEdit);
+
+        form.AddChild(new Label { Text = "Project location:" });
+        var locationRow = new HBoxContainer();
+        locationRow.AddThemeConstantOverride("separation", 8);
+        var dirEdit = new LineEdit { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        // Start from the configured default location when that folder exists.
+        if (Directory.Exists(GlobalSettings.DefaultProjectLocation))
+            dirEdit.Text = GlobalSettings.DefaultProjectLocation;
+        locationRow.AddChild(dirEdit);
+        var browseButton = new Button { Text = "Browse..." };
+        locationRow.AddChild(browseButton);
+        form.AddChild(locationRow);
+
+        var statusLabel = new Label { AutowrapMode = TextServer.AutowrapMode.Word };
+        form.AddChild(statusLabel);
+
+        var buttonRow = new HBoxContainer();
+        buttonRow.AddThemeConstantOverride("separation", 8);
+        var createButton = new Button { Text = "Create Project" };
+        var templateButton = new Button { Text = "From Store Template..." };
+        var cancelButton = new Button { Text = "Cancel" };
+        buttonRow.AddChild(createButton);
+        buttonRow.AddChild(new Control { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill });
+        buttonRow.AddChild(templateButton);
+        buttonRow.AddChild(cancelButton);
+        vbox.AddChild(buttonRow);
+
+        cancelButton.Pressed += () => win.QueueFree();
+
+        // Godot 4 file dialogs cannot mix files and directories, so browsing
+        // for the parent folder uses a dedicated OpenDir dialog.
+        var dirPicker = new FileDialog
+        {
+            Access = FileDialog.AccessEnum.Filesystem,
+            FileMode = FileDialog.FileModeEnum.OpenDir
+        };
+        AddChild(dirPicker);
+        dirPicker.DirSelected += path => dirEdit.Text = path;
+        browseButton.Pressed += () =>
+        {
+            dirPicker.Title = "Choose the folder that will contain the new project";
+            dirPicker.PopupCentered(new Vector2I(760, 520));
+        };
+
+        templateButton.Pressed += () =>
+        {
+            win.QueueFree();
+            OpenStoreTemplateDialog(
+                string.IsNullOrWhiteSpace(nameEdit.Text) ? null : nameEdit.Text.Trim());
+        };
+
+        createButton.Pressed += () =>
+        {
+            var err = CreateBlankProjectAndRegister(dirEdit.Text.Trim(), nameEdit.Text.Trim(), out _);
+            if (err != null)
+            {
+                statusLabel.Text = err;
+                return;
+            }
+            win.QueueFree();
+        };
+    }
+
+    /// <summary>
+    /// Opens the store-template browser.
+    /// <paramref name="prefilledName"/> pre-fills the project name in its
     /// create step; null keeps the template's name there.
     /// </summary>
-    private void OpenNewProjectDialog(string? prefilledName)
+    private void OpenStoreTemplateDialog(string? prefilledName)
     {
         var dlg = NewProject.Instantiate();
         if (!string.IsNullOrWhiteSpace(prefilledName)) dlg.PrefilledName = prefilledName;
@@ -127,6 +231,89 @@ public partial class Projects : PanelContainer
         // emits a plain ProjectCreated event and the list is re-queried.
         dlg.ProjectCreated += Populate;
     }
+
+    /// <summary>
+    /// "New with Project Name (from settings)": creates the project straight
+    /// away at the configured location with the configured name - no dialog.
+    /// </summary>
+    private void CreateProjectFromSettings()
+    {
+        var err = CreateBlankProjectAndRegister(
+            GlobalSettings.DefaultProjectLocation,
+            GlobalSettings.DefaultProjectName,
+            out var target);
+        if (err != null) OS.Alert(err, "Project Not Created");
+        else OS.Alert($"Created the project at {target}.", "Project Created");
+    }
+
+    /// <summary>
+    /// Creates a blank project folder with a minimal project.godot - the way
+    /// the editor's New Project dialog does - and registers it in the list.
+    /// Returns null on success or the error message to show.
+    /// </summary>
+    private string? CreateBlankProjectAndRegister(string parent, string name, out string target)
+    {
+        target = string.Empty;
+        if (string.IsNullOrWhiteSpace(name)) return "Enter a project name.";
+        if (name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            return "The project name contains invalid characters.";
+        if (string.IsNullOrWhiteSpace(parent)) return "Choose a folder for the project.";
+        if (!Directory.Exists(parent)) return $"The folder \"{parent}\" does not exist.";
+
+        target = Path.Join(parent, name);
+        if (Directory.Exists(target)) return $"The folder \"{target}\" already exists.";
+
+        try
+        {
+            Directory.CreateDirectory(target);
+            File.WriteAllText(
+                Path.Join(target, ProjectScanner.ProjectConfigFileName),
+                BlankProjectConfig(name));
+        }
+        catch (Exception ex)
+        {
+            return $"The project folder could not be created: {ex.Message}";
+        }
+
+        var db = MainWindow.GetInstance()?.Context;
+        if (db == null) return null;
+        try
+        {
+            db.ProjectFiles.Add(new ProjectFile
+            {
+                Name = name,
+                Path = target,
+                ProjectFilePath = Path.Join(target, ProjectScanner.ProjectConfigFileName),
+            });
+            db.SaveChanges();
+        }
+        catch (Exception ex)
+        {
+            GD.PrintErr($"Could not save the new project: {ex}");
+            return $"The project was created, but saving its record failed: {ex.Message}";
+        }
+
+        Populate();
+        return null;
+    }
+
+    /// <summary>
+    /// The minimal project.godot for a blank project, in the editor's format.
+    /// </summary>
+    private static string BlankProjectConfig(string name) =>
+        "; Engine configuration file.\n" +
+        "; It's best edited using the editor UI and not directly,\n" +
+        "; rather than by editing the file directly.\n" +
+        "\n" +
+        "; Format:\n" +
+        ";   [section] ; section goes between []\n" +
+        ";   param=value ; assign values to parameters\n" +
+        "\n" +
+        "config_version=5\n" +
+        "\n" +
+        "[application]\n" +
+        "\n" +
+        $"config/name=\"{name}\"\n";
 
     /// <summary>
     /// "Existing Project Directory...": picks a folder and registers it when

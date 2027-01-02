@@ -31,8 +31,8 @@ public partial class NewProject : PanelContainer
 
     /// <summary>
     /// When set, the create dialog starts with this project name instead of
-    /// the template's name. Set by the "New with Project Name" entry of the
-    /// New Project menu.
+    /// the template's name. Set from the name typed in the New Project
+    /// dialog when its store-template button is used.
     /// </summary>
     public string? PrefilledName { get; set; }
 
